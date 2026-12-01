@@ -8,17 +8,13 @@ GeoFilter applies source-country and IP rules to selected inbound TCP and UDP po
 
 **Red Hat family (packaged for AlmaLinux 8, 9 and 10).** Run this single command. DNF fetches the RPM and installs its dependencies.
 
-```sh
-sudo dnf install https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter-0.6.0-2.noarch.rpm
-```
+> `sudo dnf install https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter-0.6.0-2.noarch.rpm`
 
 Run `geofilter --version` to confirm that it prints `GeoFilter v0.6.0`. The `-2` suffix is the package revision.
 
 **Ubuntu 24.04.** Run this command to fetch and install the DEB:
 
-```sh
-curl -fLO https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter_0.6.0-2_all.deb && sudo apt install ./geofilter_0.6.0-2_all.deb
-```
+> `curl -fLO https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter_0.6.0-2_all.deb && sudo apt install ./geofilter_0.6.0-2_all.deb`
 
 The [release page](https://github.com/takeshiue/GeoFilter-Public/releases/tag/v0.6.0-2) also includes the source RPM and SHA-256 checksums.
 
@@ -37,10 +33,8 @@ For direct web connections, rules can pass supported AI and search crawler IP ra
 
 The tests use Linux, Python 3.11 or later, and Git.
 
-```sh
-python3 tools/geoip-web.py --version
-python3 -m unittest discover -s tests
-```
+- Check the version with `python3 tools/geoip-web.py --version`.
+- Run the tests with `python3 -m unittest discover -s tests`.
 
 <details>
 <summary>Build the release packages from source</summary>

@@ -8,17 +8,13 @@ GeoFilter は、Linux サーバーが受け付ける TCP・UDP 通信を、接�
 
 **Red Hat 系（AlmaLinux 8・9・10 向け）** では、次の1行を実行します。DNF が RPM を取得し、必要な依存パッケージも一緒にインストールします。
 
-```sh
-sudo dnf install https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter-0.6.0-2.noarch.rpm
-```
+> `sudo dnf install https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter-0.6.0-2.noarch.rpm`
 
 導入後、`geofilter --version` で `GeoFilter v0.6.0` と表示されれば完了です。末尾の `-2` はパッケージの改訂番号です。
 
 **Ubuntu 24.04** では、次のコマンドで DEB を取得してインストールできます。
 
-```sh
-curl -fLO https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter_0.6.0-2_all.deb && sudo apt install ./geofilter_0.6.0-2_all.deb
-```
+> `curl -fLO https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter_0.6.0-2_all.deb && sudo apt install ./geofilter_0.6.0-2_all.deb`
 
 [リリースページ](https://github.com/takeshiue/GeoFilter-Public/releases/tag/v0.6.0-2)には、ソース RPM と各配布ファイルの SHA-256 一覧もあります。
 
@@ -37,10 +33,8 @@ Easy Setup で直接公開か CDN 経由かを選び、対象サービスと許�
 
 Linux と Python 3.11 以上で実行できます。テストには Git も使用します。
 
-```sh
-python3 tools/geoip-web.py --version
-python3 -m unittest discover -s tests
-```
+- バージョンの確認は `python3 tools/geoip-web.py --version`
+- テストの実行は `python3 -m unittest discover -s tests`
 
 <details>
 <summary>配布パッケージをソースからビルドする</summary>
