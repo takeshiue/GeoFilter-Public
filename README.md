@@ -1,10 +1,33 @@
-# GeoFilter Public
+# GeoFilter
 
 [English](README.en.md)
 
 GeoFilter は、Linux サーバーが受け付ける TCP・UDP 通信を、接続元の国や IP アドレスに応じて制限するツールです。指定したポートで接続元を照合し、Linux の nftables で判定します。既存のファイアウォールと併用できます。
 
-## パッケージを作ってインストールする
+## 配布パッケージからインストールする
+
+[GeoFilter 0.6.0 のリリース](https://github.com/takeshiue/GeoFilter-Public/releases/tag/v0.6.0-2) に AlmaLinux 8・9・10 共通の RPM、Ubuntu 24.04 用の DEB、ソース RPM、SHA-256 一覧を用意しています。
+
+**AlmaLinux（非公開期間中）**　このリポジトリを読めるアカウントで GitHub CLI（`gh`）にログインしてから、次をまとめて実行してください。RPM の取得からインストールまで行い、一時ファイルは終了時に片付けます。
+
+```sh
+(
+  pkgdir=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$pkgdir"' EXIT
+  gh release download v0.6.0-2 -R takeshiue/GeoFilter-Public -p '*.noarch.rpm' -D "$pkgdir" &&
+    sudo dnf install "$pkgdir/geofilter-0.6.0-2.noarch.rpm"
+)
+```
+
+**AlmaLinux（リポジトリ公開後）**　同じ RPM を固定 URL から直接インストールできます。
+
+```sh
+sudo dnf install https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter-0.6.0-2.noarch.rpm
+```
+
+インストールしたバージョンは `geofilter --version` で確認できます。[GitHub CLI の認証](https://cli.github.com/manual/gh_auth_login)
+
+## ソースからパッケージを作る場合
 
 アプリのバージョンは **0.6.0**、パッケージの版は **0.6.0-2** です。以下をリポジトリのルートで実行します。
 

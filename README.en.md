@@ -1,10 +1,33 @@
-# GeoFilter Public
+# GeoFilter
 
 [日本語](README.md)
 
 GeoFilter applies source-country and IP rules to selected inbound TCP and UDP ports on a Linux host. It uses nftables alongside the host's existing firewall.
 
-## Build and install
+## Install a release package
+
+The [GeoFilter 0.6.0 release](https://github.com/takeshiue/GeoFilter-Public/releases/tag/v0.6.0-2) includes a common RPM for AlmaLinux 8, 9 and 10, a DEB for Ubuntu 24.04, a source RPM and SHA-256 checksums.
+
+**AlmaLinux while the repository is private.** Sign in to the GitHub CLI (`gh`) with an account that can read this repository. Run the block below to fetch and install the RPM. It removes the temporary download on exit.
+
+```sh
+(
+  pkgdir=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$pkgdir"' EXIT
+  gh release download v0.6.0-2 -R takeshiue/GeoFilter-Public -p '*.noarch.rpm' -D "$pkgdir" &&
+    sudo dnf install "$pkgdir/geofilter-0.6.0-2.noarch.rpm"
+)
+```
+
+**AlmaLinux once the repository is public.** Install directly from the versioned RPM URL:
+
+```sh
+sudo dnf install https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter-0.6.0-2.noarch.rpm
+```
+
+Run `geofilter --version` to check the installed version. [GitHub CLI authentication](https://cli.github.com/manual/gh_auth_login)
+
+## Build packages from source
 
 GeoFilter 0.6.0 is packaged as **0.6.0-2**. Run these commands from the repository root.
 
