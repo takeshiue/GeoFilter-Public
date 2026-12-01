@@ -4,47 +4,23 @@
 
 GeoFilter は、Linux サーバーが受け付ける TCP・UDP 通信を、接続元の国や IP アドレスに応じて制限するツールです。指定したポートで接続元を照合し、Linux の nftables で判定します。既存のファイアウォールと併用できます。
 
-## 配布パッケージからインストールする
+## インストール
 
-[GeoFilter 0.6.0 のリリース](https://github.com/takeshiue/GeoFilter-Public/releases/tag/v0.6.0-2) に AlmaLinux 8・9・10 共通の RPM、Ubuntu 24.04 用の DEB、ソース RPM、SHA-256 一覧を用意しています。
-
-**AlmaLinux（非公開期間中）**　このリポジトリを読めるアカウントで GitHub CLI（`gh`）にログインしてから、次をまとめて実行してください。RPM の取得からインストールまで行い、一時ファイルは終了時に片付けます。
-
-```sh
-(
-  pkgdir=$(mktemp -d) || exit 1
-  trap 'rm -rf -- "$pkgdir"' EXIT
-  gh release download v0.6.0-2 -R takeshiue/GeoFilter-Public -p '*.noarch.rpm' -D "$pkgdir" &&
-    sudo dnf install "$pkgdir/geofilter-0.6.0-2.noarch.rpm"
-)
-```
-
-**AlmaLinux（リポジトリ公開後）**　同じ RPM を固定 URL から直接インストールできます。
+**Red Hat 系（AlmaLinux 8・9・10 向け）** では、次の1行を実行します。DNF が RPM を取得し、必要な依存パッケージも一緒にインストールします。
 
 ```sh
 sudo dnf install https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter-0.6.0-2.noarch.rpm
 ```
 
-インストールしたバージョンは `geofilter --version` で確認できます。[GitHub CLI の認証](https://cli.github.com/manual/gh_auth_login)
+導入後、`geofilter --version` で `GeoFilter v0.6.0` と表示されれば完了です。末尾の `-2` はパッケージの改訂番号です。
 
-## ソースからパッケージを作る場合
-
-アプリのバージョンは **0.6.0**、パッケージの版は **0.6.0-2** です。以下をリポジトリのルートで実行します。
-
-**Ubuntu 24.04**（deb のビルドには `dpkg-deb` を使用）
+**Ubuntu 24.04** では、次のコマンドで DEB を取得してインストールできます。
 
 ```sh
-sh packaging/build.sh deb
-sudo apt install ./.tmp/packages/geofilter_0.6.0-2_all.deb
+curl -fLO https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter_0.6.0-2_all.deb && sudo apt install ./geofilter_0.6.0-2_all.deb
 ```
 
-**AlmaLinux 8・9・10**（3環境共通の RPM）
-
-```sh
-sudo dnf install rpm-build systemd-rpm-macros /usr/bin/python3.12
-sh packaging/build.sh rpm
-sudo dnf install ./.tmp/packages/geofilter-0.6.0-2.noarch.rpm
-```
+[リリースページ](https://github.com/takeshiue/GeoFilter-Public/releases/tag/v0.6.0-2)には、ソース RPM と各配布ファイルの SHA-256 一覧もあります。
 
 ## 最初は監査モードで確認する
 
@@ -65,6 +41,13 @@ Linux と Python 3.11 以上で実行できます。テストには Git も使�
 python3 tools/geoip-web.py --version
 python3 -m unittest discover -s tests
 ```
+
+<details>
+<summary>配布パッケージをソースからビルドする</summary>
+
+リポジトリのルートで、Ubuntu は `sh packaging/build.sh deb`、AlmaLinux は `sh packaging/build.sh rpm` を実行します。ビルドには Ubuntu で `dpkg-deb`、AlmaLinux で `rpm-build`、`systemd-rpm-macros`、`/usr/bin/python3.12` が必要です。生成先は `.tmp/packages/` です。
+
+</details>
 
 ## ライセンスと国別データ
 

@@ -4,47 +4,23 @@
 
 GeoFilter applies source-country and IP rules to selected inbound TCP and UDP ports on a Linux host. It uses nftables alongside the host's existing firewall.
 
-## Install a release package
+## Installation
 
-The [GeoFilter 0.6.0 release](https://github.com/takeshiue/GeoFilter-Public/releases/tag/v0.6.0-2) includes a common RPM for AlmaLinux 8, 9 and 10, a DEB for Ubuntu 24.04, a source RPM and SHA-256 checksums.
-
-**AlmaLinux while the repository is private.** Sign in to the GitHub CLI (`gh`) with an account that can read this repository. Run the block below to fetch and install the RPM. It removes the temporary download on exit.
-
-```sh
-(
-  pkgdir=$(mktemp -d) || exit 1
-  trap 'rm -rf -- "$pkgdir"' EXIT
-  gh release download v0.6.0-2 -R takeshiue/GeoFilter-Public -p '*.noarch.rpm' -D "$pkgdir" &&
-    sudo dnf install "$pkgdir/geofilter-0.6.0-2.noarch.rpm"
-)
-```
-
-**AlmaLinux once the repository is public.** Install directly from the versioned RPM URL:
+**Red Hat family (packaged for AlmaLinux 8, 9 and 10).** Run this single command. DNF fetches the RPM and installs its dependencies.
 
 ```sh
 sudo dnf install https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter-0.6.0-2.noarch.rpm
 ```
 
-Run `geofilter --version` to check the installed version. [GitHub CLI authentication](https://cli.github.com/manual/gh_auth_login)
+Run `geofilter --version` to confirm that it prints `GeoFilter v0.6.0`. The `-2` suffix is the package revision.
 
-## Build packages from source
-
-GeoFilter 0.6.0 is packaged as **0.6.0-2**. Run these commands from the repository root.
-
-**Ubuntu 24.04** (requires `dpkg-deb` to build)
+**Ubuntu 24.04.** Run this command to fetch and install the DEB:
 
 ```sh
-sh packaging/build.sh deb
-sudo apt install ./.tmp/packages/geofilter_0.6.0-2_all.deb
+curl -fLO https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter_0.6.0-2_all.deb && sudo apt install ./geofilter_0.6.0-2_all.deb
 ```
 
-**AlmaLinux 8, 9 and 10** (one noarch RPM)
-
-```sh
-sudo dnf install rpm-build systemd-rpm-macros /usr/bin/python3.12
-sh packaging/build.sh rpm
-sudo dnf install ./.tmp/packages/geofilter-0.6.0-2.noarch.rpm
-```
+The [release page](https://github.com/takeshiue/GeoFilter-Public/releases/tag/v0.6.0-2) also includes the source RPM and SHA-256 checksums.
 
 ## Start in audit mode
 
@@ -65,6 +41,13 @@ The tests use Linux, Python 3.11 or later, and Git.
 python3 tools/geoip-web.py --version
 python3 -m unittest discover -s tests
 ```
+
+<details>
+<summary>Build the release packages from source</summary>
+
+From the repository root, run `sh packaging/build.sh deb` on Ubuntu or `sh packaging/build.sh rpm` on AlmaLinux. Building requires `dpkg-deb` on Ubuntu, or `rpm-build`, `systemd-rpm-macros` and `/usr/bin/python3.12` on AlmaLinux. Packages are written to `.tmp/packages/`.
+
+</details>
 
 ## License and data attribution
 
