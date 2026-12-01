@@ -1,0 +1,12 @@
+[Unit]
+Description=Send GeoFilter's daily dataset change summary
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/geofilter --notify-daily
+StateDirectory=geofilter
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

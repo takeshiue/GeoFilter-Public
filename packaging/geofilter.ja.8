@@ -1,0 +1,122 @@
+.TH GEOFILTER 8
+.SH 名前
+geofilter \- Linux ホストに届く TCP・UDP の送信元を照合する
+.SH 書式
+.B geofilter
+.RB [ --help " | " --version " | " --status " | " --apply " | " --update " | " --rollback " | " --live-audit ]
+.br
+.B geofilter --easy-setup
+.RI [ "--answers " FILE ]
+.br
+.B geofilter --check-network
+.I IP/CIDR
+.RI [ "--port " PORT ]
+.RB [ "--protocol tcp" | "udp" ]
+.br
+.B geofilter --approve-candidate
+.I SOURCE SHA256
+.SH 設定
+標準設定は /etc/geofilter/config.toml。Ubuntu と AlmaLinux は同じ設定を使う。
+v0.6.0 の配布例と Easy Setup は config_version = 5 を使う。既存の形式4は手動適用・更新・復元できる。形式5で Easy Setup を使うときは手動ルールを引き継ぐ。
+パッケージ更新後は、手元の設定と /usr/share/doc/geofilter/examples/config.toml の新しい配布用設定を照合する。
+.PP
+各行に from、protocol、ports、action を指定する。次の SSH 管理元は記入例。実際の接続元に置き換える。
+.nf
+config_version = 5
+rules = [
+    { from = 192.0.2.10, protocol = tcp, ports = [22], action = bypass },
+    { from = ALL, protocol = tcp, ports = [22], action = block },
+    { from = !JP, protocol = tcp, ports = [80, 443], action = block },
+]
+.fi
+.PP
+ルール番号は記載順に1から付く。送信元・プロトコル・宛先ポートのすべてが一致する最初の行で終了する。
+bypass は後段のファイアウォールへ渡す。block は強制モードで遮断し、監査モードで遮断予定を計数する。
+無一致は通過。上の例では管理元の SSH は1行目で通過し、他の SSH は2行目で遮断される。
+.PP
+protocol = ALL は TCP・UDP、ports = ALL はすべての宛先ポート。ICMP と ICMPv6 は対象外。
+from = ALL は全送信元、!JP は日本以外と国不明に一致する。IP・CIDR とルール値は引用符を省略できる。
+any_of と all_of のいずれかで複数条件を組み合わせる。
+例えば from = { all_of = [US, cdn:fastly] } は同じ送信元 IP が米国と Fastly の両方に該当した場合に一致する。
+CDN 経由では国判定の対象は CDN がオリジンに接続した送信元 IP。
+.PP
+配布例では CDN 行はコメントで無効にしてあり、TCP 80・443 の AI・検索の許可、プライベート・リンクローカルの許可、国別遮断の順に判定する。手書きする場合は末尾の !SELECT_COUNTRY を !JP など実際の条件に置き換えてから監査・適用する。
+LAN に制限をかける場合は該当の bypass より前に個別ルールを置く。SMTP 用の TCP 25 を制限すると海外からの正当な配送に影響する。
+.SH 対話設定と監査
+.B --easy-setup
+の冒頭では公開 Web の接続経路を番号で指定する。既定は直接公開。CDN を選ぶと利用する CDN・中継元と、直通も許可するかを確認する。CDN 限定は中継元を許可し、ローカルの許可より先に残りの Web を遮断する。CDN 経由の閲覧者の国やクローラーは CDN 側で制御する。SSH のみも冒頭で選べる。
+直接・混在時は ai_bypass と crawler_bypass が既定で有効になる。AI は OAI-SearchBot、ChatGPT-User、Google の利用者起点エージェントを対象とする。Google の共有 IP から Gemini だけを特定することはできない。検索は Google の一般クローラーと Bingbot を対象とする。HTTP/3 を選ぶと UDP 443 も判定する。
+差分と評価順を確認し、監査、遮断開始、設定のみ保存から選ぶ。
+日本語表示は有効なロケールが ja の場合。許可国は設問で指定する。
+.B --answers
+で回答用 TOML を渡せる。64 KiB までの通常ファイルを使い、所有者を root または実行ユーザーに、書き込み権限を所有者だけに設定する。シンボリックリンクは使えない。次は TCP 443 の Web 設定を保存する例。
+.nf
+scope = "web"
+web_countries = "JP, US"
+web_path = "direct"
+http = false
+http3 = false
+mail_enabled = false
+action = "save"
+.fi
+.PP
+.B --live-audit
+で既存ポリシーの受信数と、うち遮断予定（強制時は実遮断）のパケット数を見る。
+通常の観察で送信元 IP は保存しない。既存 SSH セッションのパケットも受信数に含む。
+.SH 操作
+.TP
+.B --apply
+編集した設定を適用する。監査は --audit を併用する。管理用 SSH を制限するときは仮適用中に別の SSH セッションで新規ログインし、元の端末で明示確定する。起動時の復元は systemctl enable --now geofilter.service。
+.TP
+.B --status
+適用モード、ルール番号、条件、action、カウンターを表示する。遮断カウンターは強制時に遮断したパケット、監査時に遮断相当のパケットを示す。
+.TP
+.B --check-network
+送信元 IP・CIDR の判定を確認する。ポートを指定すると特定の通信に一致した番号、条件と理由を表示する（既定は TCP）。無一致は通過。対象は適用中と候補で区別する。
+--generation にログの世代 ID を渡すと、保持中の設定とデータで当時の判定を照合できる。
+.TP
+.B --update
+確定済みのポリシーが使うデータを更新する。--force で再取得する。
+[auto_update] の enabled と time で日次実行を設定する。
+国別・ASN は DB-IP Lite、CDN は [cdn.cloudflare] や [cdn.fastly] で公式の範囲を指定する。
+[cdn.cloudfront] はオリジン接続用 CloudFront アドレスを取得する。ルールには from = cdn:cloudfront と書く。
+Tor 出口は [tor] の enabled を有効にして from = tor を使う。
+取得に失敗した場合はその取得先の適用中世代のデータを使う。控えもなければ候補全体の適用を中止する。[mail] 設定時は、適用済みのデータ差分を日次で、保留・拒否を検出時に通知する。
+.PP
+定期更新が書き込める既定の場所は /var/lib/geofilter/。
+国・ASN・CDN データの data_file を別の場所に置くときは、専用ディレクトリを用意する。
+例えば sudo install -d -m 0700 -o root -g root /srv/geofilter-data を実行し、
+sudo systemctl edit geofilter-update.service で次の設定を保存する。
+.nf
+[Service]
+ReadWritePaths=/srv/geofilter-data
+.fi
+sudo systemctl daemon-reload を実行し、data_file にこのディレクトリ内のファイルを指定する。
+更新は一時ファイルを作成してから置き換えるため、親ディレクトリ全体への書き込みが必要になる。
+.TP
+.B --approve-candidate SOURCE SHA256
+保留候補は --status で取得先・範囲・SHA-256 を確認し、採用する場合に指定する。確認した候補と同じ内容を次回の適用・更新で使用できる。CDN・AI・検索の取得先ごとに CIDR の和集合を検査し、IPv4 または IPv6 の全域を覆う候補は拒否し承認も受け付けない。全域未満で IPv4 の /1～/6 または IPv6 の /1 を含む候補は保留する。
+.TP
+.B --rollback
+適用中と直前の確定済み世代を交換する。続けてもう一度実行すると交換前に戻る。ローカルの編集用設定はそのまま保持する。
+.TP
+.B --restore
+確定済みのポリシーとデータを再取得せずに復元する。
+.SH 履歴とログ
+世代ごとの設定原本、ルール番号と参照データの対応を /var/lib/geofilter/generations/ に保存する。
+[history] の keep_generations と keep_days は既定かつ最小で5世代・30日。
+ルール番号は世代内で参照する。デバッグは既定で無効。明示的に有効にすると、レート制限付きのカーネルログにパケットのアドレスも含まれる。
+.SH ファイアウォール
+inet geoip_web は input の優先度 -5 に置く。lo の通信と、接続追跡で確認できた DNS・NTP・メールなどの応答はルール評価の前に通過する。出力・転送ルールは既存のファイアウォールで設定する。
+.PP
+確定済みのポリシーを起動時に復元するには geofilter.service を有効にする。
+起動時は既存のファイアウォールに続いて、ネットワーク初期化前に復元を実行する。
+運用中、nftables の再読み込みなどで flush ruleset を実行すると GeoFilter のテーブルも消える。
+従来の制限を戻すには、全消去する操作の直後に sudo geofilter --restore を実行し、
+sudo geofilter --status で復元を確認する。geofilter.service が稼働中なら systemctl reload geofilter.service でも復元できる。
+.SH ファイル
+.I /etc/geofilter/config.toml
+.br
+.I /var/lib/geofilter/
+.SH 作者
+Takeshi Uematsu <takeshi.uematsu@gmail.com>

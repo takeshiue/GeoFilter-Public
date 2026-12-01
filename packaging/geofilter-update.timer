@@ -1,0 +1,9 @@
+[Unit]
+Description=Check GeoFilter's IP datasets daily
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

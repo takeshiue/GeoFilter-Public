@@ -1,0 +1,10 @@
+Package: geofilter
+Version: @VERSION@
+Architecture: all
+Maintainer: Takeshi Uematsu <takeshi.uematsu@gmail.com>
+Section: net
+Priority: optional
+Depends: python3 (>= 3.11), nftables, systemd, ca-certificates
+Description: Country and IP filtering for Linux host services
+ Restricts selected inbound TCP and UDP ports using DB-IP Country Lite and
+ nftables. Evaluates ordered source rules and monitors packets in audit mode.

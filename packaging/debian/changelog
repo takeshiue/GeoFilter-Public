@@ -1,0 +1,12 @@
+geofilter (@VERSION@) noble; urgency=medium
+
+  * License the GeoFilter software under GPL version 3 only.
+
+ -- Takeshi Uematsu <takeshi.uematsu@gmail.com>  Tue, 01 Dec 2026 00:00:00 +0900
+
+geofilter (0.6.0-1) noble; urgency=medium
+
+  * Add official AI and crawler IP rules and CDN-aware interactive setup.
+  * Validate external IP ranges and report changes against the installed policy.
+
+ -- Takeshi Uematsu <takeshi.uematsu@gmail.com>  Mon, 30 Nov 2026 00:00:00 +0900

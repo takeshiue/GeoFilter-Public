@@ -1,0 +1,681 @@
+"""Interactive setup and counter display for the GeoFilter command."""
+import curses
+import difflib
+import fcntl
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import select
+import socket
+import stat
+import sys
+import tempfile
+import time
+import tomllib
+import unicodedata
+
+
+def japanese(environ=None):
+    env = os.environ if environ is None else environ
+    locale = next((env[key] for key in ("LC_ALL", "LC_MESSAGES", "LANG") if env.get(key)), "")
+    return re.split(r"[_@.\-]", locale, maxsplit=1)[0].lower() == "ja"
+
+
+def tr(en, ja):
+    return ja if japanese() else en
+
+
+def safe(value):
+    return "".join(ch if ch.isprintable() or ch == "\t" else "?" for ch in str(value))
+
+
+def ssh_connection():
+    fields = os.environ.get("SSH_CONNECTION", "").split()
+    try:
+        if len(fields) == 4:
+            address = ipaddress.ip_address(fields[0])
+            ipaddress.ip_address(fields[2])
+            port = int(fields[3])
+            if 1 <= port <= 65535:
+                return str(getattr(address, "ipv4_mapped", None) or address), port
+    except ValueError:
+        pass
+    return None, None
+
+
+def confirm_ssh(seconds):
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        return False
+    print(tr("Open a NEW SSH login in another terminal. After it succeeds, enter 1 to confirm (2 to cancel)",
+             "別の端末から新規 SSH ログインし、成功後にこの端末で 1 を入力して確定してください（2 で取消）"),
+          f"({max(0, int(seconds))} s): ", end="", flush=True)
+    ready = select.select([sys.stdin], [], [], max(0, seconds))[0]
+    return bool(ready and sys.stdin.readline().strip().lower() in ("1", "y"))
+
+
+def screen_text(value, columns):
+    result = []
+    for ch in safe(value).expandtabs(4):
+        width = 2 if unicodedata.east_asian_width(ch) in ("F", "W") else 1
+        if width > columns:
+            break
+        columns -= width
+        result.append(ch)
+    return "".join(result)
+
+
+def counter_line(selector, received, denied):
+    def field(value, width, align_right=True):
+        text = safe(value)
+        used = sum(2 if unicodedata.east_asian_width(ch) in ("F", "W") else 1 for ch in text)
+        padding = " " * max(0, width - used)
+        return padding + text if align_right else text + padding
+    return f"{field(selector, 10, False)} {field(received, 12)} {field(denied, 14)}"
+
+
+def live_audit(counters, *, setup=False):
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise ValueError(tr("Live monitoring requires a terminal.", "ライブ監査には端末が必要です。"))
+
+    def display(screen):
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
+        screen.timeout(1000)
+        start = time.monotonic()
+        offset = 0
+        while True:
+            mode, rows = counters()
+            height, width = screen.getmaxyx()
+            controls = [tr("Up/Down: scroll    q: exit", "↑↓ スクロール    q 終了")]
+            if setup:
+                controls = [tr("Up/Down: scroll    4: exit", "↑↓ スクロール    4 終了"),
+                            tr("1: watch    2: edit    3: start blocking", "1 観察継続    2 再設定    3 遮断開始")]
+            visible = max(0, height - 2 - len(controls))
+            offset = max(0, min(offset, len(rows) - max(1, visible)))
+            elapsed = int(time.monotonic() - start)
+            title = {"audit": tr("Audit", "監査"), "enforce": tr("Enforcement", "強制")}.get(
+                mode, tr("Inactive", "未適用"))
+            subset = tr("Would block", "うち遮断予定") if mode == "audit" else tr("Blocked", "うち遮断")
+            header = counter_line(tr("Port", "ポート"), tr("Received", "受信"), subset)
+            lines = [f"GeoFilter   {title}   {elapsed // 60:02}:{elapsed % 60:02}   " + tr("packets", "パケット"), header]
+            for selector, received, denied in rows[offset:offset + visible]:
+                lines.append(counter_line(selector, received if received is not None else "-", denied if denied is not None else "-"))
+            if not rows and visible:
+                lines.append(tr("No active port counters.", "対象ポートのカウンターはありません。"))
+            screen.erase()
+            first_control = max(0, height - len(controls))
+            for y, line in enumerate(lines[:first_control]):
+                screen.addstr(y, 0, screen_text(line, max(0, width - 1)))
+            for y, line in enumerate(controls[:height], first_control):
+                screen.addstr(y, 0, screen_text(line, max(0, width - 1)))
+            screen.refresh()
+            key = screen.getch()
+            if key in (ord("q"), 27) or (setup and key == ord("4")):
+                return "finish"
+            if setup and key in (ord("2"), ord("3"), ord("e"), ord("b")):
+                return "edit" if key in (ord("2"), ord("e")) else "enforce"
+            if key in (curses.KEY_DOWN, curses.KEY_NPAGE):
+                offset += visible if key == curses.KEY_NPAGE else 1
+            if key in (curses.KEY_UP, curses.KEY_PPAGE):
+                offset -= visible if key == curses.KEY_PPAGE else 1
+
+    try:
+        return curses.wrapper(display)
+    except curses.error as exc:
+        raise ValueError(tr("Cannot display live counters on this terminal.", "この端末ではライブ監査を表示できません。")) from exc
+
+
+def countries(value):
+    values = [v.strip().upper() for v in value.split(",")]
+    if not all(re.fullmatch("[A-Z]{2}", v) for v in values):
+        raise ValueError
+    return list(dict.fromkeys(values))
+
+
+def addresses(value):
+    values = []
+    for item in value.split(","):
+        item = item.strip()
+        if "%" in item:
+            raise ValueError
+        addr = ipaddress.ip_network(item) if "/" in item else ipaddress.ip_address(item)
+        values.append(str(addr))
+    return list(dict.fromkeys(values))
+
+
+def port_number(value):
+    number = int(value)
+    if not 1 <= number <= 65535:
+        raise ValueError
+    return number
+
+
+def mail_address(value):
+    if len(value) > 254 or not re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+", value):
+        raise ValueError
+    return value
+
+
+class Questions:
+    def __init__(self, path):
+        self.data = None
+        if path is not None:
+            limit = 64 * 1024
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    if (not stat.S_ISREG(info.st_mode) or info.st_uid not in {0, os.geteuid()}
+                            or info.st_mode & 0o022 or info.st_size > limit):
+                        raise ValueError
+                    source = stream.read(limit + 1)
+                    if len(source) > limit:
+                        raise ValueError
+                    self.data = tomllib.loads(source.decode("utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ValueError(tr("Invalid answers file. Use a regular TOML file up to 64 KiB owned by the executing user or root, without group/other write access or symlinks.",
+                                    "回答は実行ユーザーまたは root 所有の通常の TOML ファイル（64 KiB 以下、グループ・他ユーザー書込不可、シンボリックリンク不可）で指定してください。")) from exc
+        elif not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise ValueError(tr("Use a terminal or specify --answers FILE.", "端末で実行するか --answers FILE を指定してください。"))
+
+    def ask(self, key, prompt, default="", check=str, choices=None, *, show_default=True):
+        numbers = {str(i): key for i, key in enumerate(choices or (), 1)}
+        options = []
+        for n, k in numbers.items():
+            marker = tr(" (default)", "（既定）") if k == default else ""
+            options.append(f"{n}){choices[k]}{marker}")
+        hint = "  ".join(options) if choices else (f"[{safe(default)}]" if default != "" and show_default else "")
+        while True:
+            if self.data is not None:
+                if key not in self.data:
+                    raise ValueError(tr("Missing answer: ", "回答がありません: ") + key)
+                value = self.data.pop(key)
+                if type(value) is bool:
+                    value = "yes" if value else "no"
+                elif type(value) is int:
+                    value = str(value)
+                elif not isinstance(value, str):
+                    value = ""
+            else:
+                try:
+                    answer = input(f"{prompt} {hint} ".rstrip() + " ").strip()
+                    value = numbers.get(answer, answer) if answer else str(default)
+                except EOFError as exc:
+                    raise ValueError(tr("Input ended; setup cancelled.", "入力が終了したため設定を中止しました。")) from exc
+            try:
+                if not value or choices and value not in choices:
+                    raise ValueError
+                return check(value)
+            except (ValueError, TypeError):
+                message = tr("Invalid answer for ", "回答が不正です: ") + key
+                if self.data is not None:
+                    raise ValueError(message) from None
+                print(message)
+
+    def yes(self, key, prompt, default, *, file_default=None):
+        if self.data is not None and key not in self.data and file_default is not None:
+            return file_default
+        choices = {"yes": tr("yes", "はい"), "no": tr("no", "いいえ")}
+        return self.ask(key, prompt, "yes" if default else "no", choices=choices) == "yes"
+
+    def complete(self):
+        if self.data:
+            keys = ", ".join(safe(k) for k in self.data)
+            raise ValueError(tr("Unused or conflicting answers: ", "未使用または矛盾する回答: ") + keys)
+
+
+# Locate top-level assignments while ignoring quoted strings and commented examples.
+TABLE_KEY = r"""(?:[A-Za-z0-9_-]+|"[^"\n]*"|'[^'\n]*')"""
+TABLE_HEADER = rf"^[ \t]*\[{{1,2}}[ \t]*{TABLE_KEY}(?:[ \t]*\.[ \t]*{TABLE_KEY})*[ \t]*\]{{1,2}}[ \t]*(?=\#|$)"
+LEX = re.compile(
+    r"""(?P<rules>^[ \t]*(?:rules|"rules"|'rules')[ \t]*=[ \t]*\[)"""
+    + rf"|(?P<table>{TABLE_HEADER})"
+    + r"""|(?P<string>\x22{3}(?:\\.|(?!\x22{3}).)*?\x22{3,5}|\x27{3}.*?\x27{3,5}|"(?:\\.|[^"\\])*"|'[^']*')"""
+    + r"|(?P<comment>\#[^\n]*)|(?P<punct>[\[\]{},])", re.S | re.M
+)
+MARK = "# GeoFilter Easy Setup: "
+PROVIDERS = {"cloudflare": "Cloudflare", "fastly": "Fastly", "cloudfront": "CloudFront"}
+AI = ["ai:openai-search", "ai:openai-user", "ai:google-agent"]
+CRAWLERS = ["crawler:google-common", "crawler:bingbot"]
+TEMPLATE_COUNTRY = "!SELECT_COUNTRY"
+ROUTE = "# GeoFilter Web route: "
+
+
+def template():
+    path = Path(__file__).with_name("geofilter.example.toml")
+    if not path.is_file():
+        path = Path("/usr/share/doc/geofilter/examples/config.toml")
+    return path.read_text(encoding="utf-8")
+
+
+def split_rules(source, count):
+    opened = None
+    depth = 0
+    items = []
+    for token in LEX.finditer(source):
+        if opened is None:
+            if token.lastgroup == "rules":
+                opened = start = token.end()
+            continue
+        punct = token.group("punct")
+        if punct in ("{", "["):
+            depth += 1
+        elif depth and punct in ("}", "]"):
+            depth -= 1
+        elif depth == 0 and punct == ",":
+            items.append(source[start:token.start()])
+            start = token.end()
+        elif depth == 0 and punct == "]":
+            tail = source[start:token.start()]
+            if len(items) < count:
+                items.append(tail)
+                tail = "\n"
+            if len(items) == count:
+                return source[:opened], items, tail + source[token.start():]
+            break
+    raise ValueError(tr("Cannot safely edit the rules array.", "rules 配列の編集位置を確認できません。"))
+
+
+def signature(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def managed_kind(chunk, row):
+    # Only the marker immediately before this rule identifies it as managed.
+    match = re.search(r"(?m)^" + re.escape(MARK) + r"([a-z.]+) ([0-9a-f]{64})\n[ \t]*\{", chunk)
+    if match and match[2] == signature([match[1], row]):
+        return match[1]
+    return ""
+
+
+CDN_EXAMPLE = (MARK + "web.example " +
+               signature(["web.example", {"from": "cdn:fastly", "protocol": "tcp", "ports": [80, 443], "action": "bypass"}]) +
+               "\n    # { from = cdn:fastly, protocol = tcp, ports = [80, 443], action = bypass },")
+
+
+def route_digest(route, kinds, rows):
+    return signature([route, list(zip(kinds, rows))])
+
+
+def source_terms(row):
+    source = row["from"]
+    if isinstance(source, str):
+        return [source]
+    if isinstance(source, dict) and len(source) == 1 and source.keys() & {"all_of", "any_of"}:
+        terms = next(iter(source.values()))
+        if isinstance(terms, list) and terms and all(isinstance(t, str) for t in terms):
+            return terms
+    raise ValueError(tr("Invalid source condition", "送信元の設定が不正です"))
+
+
+def entry(kind, terms, protocol, ports, action, join="any_of"):
+    source = terms[0] if len(terms) == 1 else {join: terms}
+    row = {"from": source, "protocol": protocol, "ports": ports, "action": action}
+    source_text = json.dumps(source) if isinstance(source, str) else "{ " + join + " = " + json.dumps(terms) + " }"
+    line = f'    {{ from = {source_text}, protocol = "{protocol}", ports = {json.dumps(ports)}, action = "{action}" }}'
+    return f"\n{MARK}{kind} {signature([kind, row])}\n{line}"
+
+
+def trusted_source(row, relays):
+    terms = source_terms(row)
+    trusted_networks = [ipaddress.ip_network(r) for r in relays if not r.startswith("cdn:")]
+    def covered(term):
+        if term in relays:
+            return True
+        try:
+            net = ipaddress.ip_network(term)
+        except ValueError:
+            return False
+        return any(net.version == r.version and net.subnet_of(r) for r in trusted_networks)
+    if isinstance(row["from"], dict) and "all_of" in row["from"]:
+        return any(covered(t) for t in terms)
+    return all(covered(t) for t in terms)
+
+
+def rewrite_rules(source, rows, kinds, edits):
+    prefix, chunks, suffix = split_rules(source, len(rows))
+    bands = []
+    for kind in kinds:
+        if kind.startswith("web.") and kind != "web.country":
+            bands.append("web")
+        else:
+            bands.append(kind.split(".")[0] if kind.startswith(("local.", "ssh.")) else kind)
+
+    # Replace a managed band at its first old position. New service restrictions
+    # precede the local defaults; country restrictions follow them.
+    anchors = {}
+    for band in edits:
+        if band in bands:
+            anchors[band] = bands.index(band)
+        elif band == "ssh":
+            anchors[band] = next((i for i, b in enumerate(bands) if b in ("local", "web", "web.country")), len(rows))
+        elif band == "web":
+            anchors[band] = next((i for i, b in enumerate(bands) if b in ("local", "web.country")), len(rows))
+        else:
+            anchors[band] = len(rows)
+    # An interleaved manual rule must not change priority because a generated
+    # group was rebuilt. Show both positions and leave the file untouched.
+    for band in edits:
+        positions = [i for i, b in enumerate(bands) if b == band]
+        if len(positions) < 2:
+            continue
+        for i in range(positions[0] + 1, positions[-1]):
+            if not bands[i]:
+                raise ValueError(f"#{i + 1}: " + tr("manual rule between managed rules; review their order.",
+                                                    "管理対象行の間に手動ルールがあります。順序を確認してください。"))
+    pieces = [prefix]
+    for index in range(len(rows) + 1):
+        if index < len(rows) and bands[index] in edits:
+            marker = chunks[index].rfind("\n" + MARK + kinds[index] + " ")
+            if marker >= 0:
+                pieces.append(chunks[index][:marker])
+        for band in ("ssh", "web", "web.country"):
+            if anchors.get(band) == index:
+                pieces.extend(item + "," for item in edits[band])
+        if index < len(rows) and bands[index] not in edits:
+            pieces.append(chunks[index] + ",")
+    return "".join(pieces) + suffix
+
+
+def check_cdn_order(rows, kinds, relay, services):
+    for protocol, ports in services:
+        for n, (row, kind) in enumerate(zip(rows, kinds), 1):
+            if kind == "web.deny" and row["protocol"] == protocol:
+                break
+            if row["protocol"] not in ("ALL", protocol) or row["action"] != "bypass":
+                continue
+            if row["ports"] != "ALL" and not set(ports).intersection(row["ports"]):
+                continue
+            if not trusted_source(row, relay):
+                raise ValueError(f"#{n}: " + tr("a preceding bypass conflicts with CDN-only Web access",
+                                                 "先行する bypass が CDN 限定の Web 接続と競合します"))
+
+
+def update_mail_section(source, mail):
+    headers = [m for m in LEX.finditer(source) if m.lastgroup == "table"]
+    for index, match in enumerate(headers):
+        if tomllib.loads(match.group()) == {"mail": {}}:
+            end = headers[index + 1].start() if index + 1 < len(headers) else len(source)
+            source = source[:match.start()] + source[end:]
+            break
+    if mail:
+        source = source.rstrip() + "\n\n[mail]\nfrom = " + json.dumps(mail["from"]) + "\nto = " + json.dumps(mail["to"]) + "\n"
+    return source
+
+
+def select_relays(q, previous):
+    providers = [term[4:] for term in previous if term.startswith("cdn:")]
+    proxy = [term for term in previous if not term.startswith("cdn:")]
+    if q.data is not None:
+        if "proxy_sources" in q.data:
+            return q.ask("proxy_sources", tr("Trusted relay IPs/CIDRs", "信頼する中継元 IP/CIDR"), check=addresses), []
+        selected = q.data.pop("cdn_providers", None)
+        if (not isinstance(selected, list) or not selected or
+                any(not isinstance(name, str) or name not in PROVIDERS for name in selected)
+                or len(set(selected)) != len(selected)):
+            raise ValueError(tr("Invalid or missing cdn_providers", "cdn_providers が未指定または不正です"))
+    else:
+        options = list(PROVIDERS) + ["proxy"]
+        def parse_selection(answer):
+            parts = [item.strip() for item in answer.split(",")]
+            if any(n not in ("1", "2", "3", "4") for n in parts) or len(set(parts)) != len(parts):
+                raise ValueError
+            names = [options[int(n) - 1] for n in parts]
+            if "proxy" in names and len(names) != 1:
+                raise ValueError
+            return names
+        old = ["proxy"] if proxy else providers
+        default = ",".join(str(options.index(n) + 1) for n in old)
+        prompt = tr("Select trusted CDN(s) by number, comma-separated", "利用するCDNを番号で選択（複数はカンマ区切り）")
+        labels = {**PROVIDERS, "proxy": tr("Other relay", "その他の中継元")}
+        menu = "  ".join(f"{n}){label}" + (tr(" (default)", "（既定）") if key in old else "")
+                         for n, (key, label) in enumerate(labels.items(), 1))
+        selected = q.ask("cdn_providers", prompt + " " + menu, default, parse_selection, show_default=False)
+        if selected == ["proxy"]:
+            return q.ask("proxy_sources", tr("Trusted relay IPs/CIDRs", "信頼する中継元 IP/CIDR"),
+                         ", ".join(proxy), addresses), []
+    return ["cdn:" + n for n in selected], selected
+
+
+def read_existing(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError(tr("Configuration must be a regular file.", "設定には通常ファイルを指定してください。"))
+        return stream.read()
+
+
+def save_candidate(path, original, text, preview, ip, port, decide):
+    path.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".geofilter-", suffix=".toml")
+    staged = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(text)
+        verdict = preview(staged, ip, port)
+        if ip:
+            names = {"bypass": tr("pass", "通過"), "pass": tr("pass", "通過"), "block": tr("block", "遮断")}
+            print(tr("New SSH connection from this source:", "現在の接続元から新規 SSH 接続した場合:"), names.get(verdict, safe(verdict)))
+        action = decide()
+        if action == "cancel":
+            return action
+        folder = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX)
+            if read_existing(path) != original:
+                raise ValueError(tr("Configuration changed; rerun setup.", "設定ファイルが変更されました。再設定してください。"))
+            if original is not None:
+                metadata = path.stat()
+                os.chown(staged, metadata.st_uid, metadata.st_gid)
+                staged.chmod(stat.S_IMODE(metadata.st_mode))
+            else:
+                staged.chmod(0o640)
+            with staged.open("rb") as file:
+                os.fsync(file.fileno())
+            os.replace(staged, path)
+            os.fsync(folder)
+        finally:
+            os.close(folder)
+        return action
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def easy_setup(path, *, parse, preview, apply, counters, send_mail, answers=None):
+    path = Path(path)
+    q = Questions(answers)
+    ip, ssh_port = ssh_connection()
+    while True:
+        original = read_existing(path)
+        source = original.decode("utf-8") if original is not None else template()
+        crlf = "\r\n" in source and source.count("\r\n") == source.count("\n")
+        source = source.replace("\r\n", "\n")
+        try:
+            raw = parse(source)
+        except ValueError as exc:
+            raise ValueError(tr("Cannot parse the current configuration.", "現在の設定の構文を解析できません。")) from exc
+        if raw.get("config_version") != 5 or not isinstance(raw.get("rules"), list):
+            raise ValueError(tr("Easy Setup requires config_version = 5.", "Easy Setup には config_version = 5 が必要です。"))
+        for n, row in enumerate(raw["rules"], 1):
+            if not isinstance(row, dict) or not {"from", "protocol", "ports", "action"} <= row.keys():
+                raise ValueError(tr("Invalid existing rule", "既存のルールが不正です") + f" #{n}")
+        prefix, chunks, _ = split_rules(source, len(raw["rules"]))
+        rows = raw["rules"]
+        kinds = [managed_kind(chunk, row) for chunk, row in zip(chunks, rows)]
+        marker = re.search(r"(?m)^" + re.escape(ROUTE) + r"(direct|mixed|cdn_only|ssh) ([0-9a-f]{64})$", prefix)
+        saved = marker[1] if marker and marker[2] == route_digest(marker[1], kinds, rows) else None
+        fresh = any(k == "web.country" and r["from"] == TEMPLATE_COUNTRY for k, r in zip(kinds, rows))
+        for n, (kind, row) in enumerate(zip(kinds, rows), 1):
+            if TEMPLATE_COUNTRY in source_terms(row) and kind != "web.country":
+                raise ValueError(f"#{n}: " + tr("Select a country in this manually edited rule.",
+                                                "手動ルールで国を指定してください。"))
+        print(tr("SSH source / destination port:", "SSH 接続元 / 宛先ポート:"), f"{ip} / {ssh_port}" if ip else tr("unavailable (console)", "取得不能（コンソール）"))
+        if q.data is not None:
+            scope = q.ask("scope", "", choices={"web": "Web", "ssh": "SSH", "both": "Web + SSH"})
+            route = "ssh" if scope == "ssh" else q.ask("web_path", "", choices={
+                "direct": "direct", "mixed": "mixed", "cdn_only": "cdn_only"})
+        else:
+            initial = ({"mixed": "cdn", "cdn_only": "cdn"}.get(saved, saved)
+                       or ("direct" if not rows else ""))
+            first = q.ask("connection", tr("Bypass your CDN for Web?", "公開WebへのCDNからの接続をバイパスしますか？"),
+                          initial, choices={"direct": tr("no", "いいえ"), "cdn": tr("yes", "はい"),
+                                            "ssh": tr("SSH only", "SSHのみ")})
+            scope = "ssh" if first == "ssh" else "web"
+            route = first
+        edits = {}
+        providers = []
+        relay = []
+        services = []
+        web_ports = []
+        old_ssh = [r for k, r in zip(kinds, rows) if k.startswith("ssh.")]
+        if scope != "ssh":
+            old = [(k, r) for k, r in zip(kinds, rows) if k.startswith("web.")]
+            previous = next((source_terms(r) for k, r in old if k == "web.relay"), [])
+            if route not in ("direct", "ssh"):
+                relay, providers = select_relays(q, previous)
+                if q.data is None:
+                    route = "mixed" if q.yes("direct_too", tr("Also accept direct Web connections?", "直接のWeb接続も受けますか？"), saved == "mixed") else "cdn_only"
+                print(tr("The origin sees the relay IP. Apply viewer countries and crawler permissions at the CDN.",
+                         "オリジンには中継元IPが見えます。閲覧者の国・クローラーの許可はCDN側で設定してください。"))
+            if q.data is None and q.yes("include_ssh", tr("Also configure SSH?", "SSHも設定しますか？"), False):
+                scope = "both"
+            country_rules = [r for k, r in old if k == "web.country" and r["from"] != TEMPLATE_COUNTRY]
+            if route != "cdn_only":
+                previous_countries = ", ".join(t.lstrip("!") for t in source_terms(country_rules[0])) if country_rules else ""
+                allowed = q.ask("web_countries", tr("Allowed Web countries (comma-separated codes)", "Webで通す国（2文字コード、カンマ区切り）"), previous_countries, countries)
+            http = q.yes("http", tr("Filter HTTP/TCP 80? This can affect HTTP certificate validation.", "HTTP/TCP 80 を制限しますか。証明書の HTTP 認証に影響します。"), any(80 in r["ports"] for _, r in old))
+            h3 = q.yes("http3", tr("Filter HTTP/3 (UDP 443)?", "HTTP/3 (UDP 443) を制限しますか。"), any(r["protocol"] == "udp" for _, r in old))
+            web_ports = [80, 443] if http else [443]
+            services = [("tcp", web_ports)] + ([("udp", [443])] if h3 else [])
+            ai = crawler = False
+            if route != "cdn_only":
+                ai = q.yes("ai_bypass", tr("Pass AI references?", "AI参照を通しますか？"), saved not in ("direct", "mixed") or "web.ai" in kinds, file_default=True)
+                crawler = q.yes("crawler_bypass", tr("Pass search crawlers?", "検索クローラーを通しますか？"), saved not in ("direct", "mixed") or "web.search" in kinds, file_default=True)
+            edits.update({"web": [], "web.country": []})
+            for proto, ports in services:
+                for label, terms in (("relay", relay), ("ai", AI if ai else []), ("search", CRAWLERS if crawler else [])):
+                    if terms:
+                        edits["web"].append(entry("web." + label, terms, proto, ports, "bypass"))
+                if route == "cdn_only":
+                    edits["web"].append(entry("web.deny", ["ALL"], proto, ports, "block"))
+                else:
+                    edits["web.country"].append(entry("web.country", ["!" + code for code in allowed], proto, ports, "block", "all_of"))
+        elif fresh:
+            edits.update({"web": [], "web.country": []})
+        if scope in ("ssh", "both"):
+            previous = next((source_terms(r) for r in old_ssh if r["action"] == "bypass"), [])
+            by_country = bool(previous) and all(re.fullmatch("[A-Z]{2}", t) for t in previous)
+            port = q.ask("ssh_port", tr("SSH destination port", "SSH 宛先ポート"), old_ssh[0]["ports"][0] if old_ssh else (ssh_port or 22), port_number)
+            kind = q.ask("ssh_policy", tr("Allow SSH by", "SSH を通す条件"), "country" if by_country else "network", choices={"network": tr("IP/CIDR", "管理元 IP/CIDR"), "country": tr("country", "国")})
+            if kind == "network":
+                allowed = q.ask("ssh_sources", tr("Management IPs/CIDRs", "管理元 IP/CIDR"), ", ".join(previous) if previous and not by_country else ip or "", addresses)
+            else:
+                allowed = q.ask("ssh_countries", tr("SSH countries", "SSH を通す国"), ", ".join(previous) if by_country else "", countries)
+            edits["ssh"] = [entry("ssh.allow", allowed, "tcp", [port], "bypass"), entry("ssh.deny", ["ALL"], "tcp", [port], "block")]
+        candidate = rewrite_rules(source, rows, kinds, edits)
+        for provider in providers:
+            if provider not in raw.get("cdn", {}):
+                candidate = candidate.rstrip() + f'\n\n[cdn.{provider}]\ndata_file = "/var/lib/geofilter/cdn/{provider}.json"\n'
+        if "web" in edits:
+            candidate = candidate.replace("\n" + CDN_EXAMPLE, "", 1)
+            if route == "direct":
+                opening = next(t.end() for t in LEX.finditer(candidate) if t.lastgroup == "rules")
+                candidate = candidate[:opening] + "\n" + CDN_EXAMPLE + candidate[opening:]
+        new_rows = parse(candidate)["rules"]
+        _, new_chunks, _ = split_rules(candidate, len(new_rows))
+        new_kinds = [managed_kind(c, r) for c, r in zip(new_chunks, new_rows)]
+        # A service kept from the previous setup still owns its TCP ports.
+        managed_ports = {"web": set(), "ssh": set()}
+        for kind, row in zip(new_kinds, new_rows):
+            service = kind.partition(".")[0]
+            if service in managed_ports and row["protocol"] == "tcp":
+                managed_ports[service].update(row["ports"])
+        overlap = sorted(managed_ports["web"] & managed_ports["ssh"])
+        if overlap:
+            raise ValueError(tr("SSH and Web rules share a TCP port", "SSH と Web の TCP ポートが重複しています")
+                             + ": " + ", ".join(map(str, overlap)))
+        if route == "cdn_only":
+            check_cdn_order(new_rows, new_kinds, relay, services)
+        new_route = route if scope != "ssh" or fresh else saved
+        if marker:
+            candidate = candidate.replace(marker[0] + "\n", "", 1)
+        if new_route:
+            candidate = f"{ROUTE}{new_route} {route_digest(new_route, new_kinds, new_rows)}\n" + candidate
+        mail = None
+        old_mail = raw.get("mail", {})
+        if not isinstance(old_mail, dict):
+            raise ValueError(tr("Invalid existing mail settings.", "既存のメール設定が不正です。"))
+        if q.yes("mail_enabled", tr("Email daily applied changes and immediate held/rejected alerts?", "適用差分を日次で、保留・拒否を検出時にメールで通知しますか。"), bool(old_mail)):
+            fqdn = socket.getfqdn()
+            sender = "geofilter@" + fqdn if "." in fqdn else ""
+            mail = {"to": q.ask("mail_to", tr("Recipient", "通知先"), old_mail.get("to", ""), mail_address),
+                    "from": q.ask("mail_from", tr("Sender", "差出人"), old_mail.get("from", sender), mail_address)}
+        if mail != (old_mail or None):
+            candidate = update_mail_section(candidate, mail)
+        print(tr("Configuration changes", "設定の差分"))
+        for line in difflib.unified_diff((source if original is not None else "").splitlines(), candidate.splitlines(), fromfile="current", tofile="candidate", lineterm=""):
+            print(safe(line))
+        result = parse(candidate)
+        print(tr("Evaluation order (first source, transport and port match wins)", "評価順（送信元・プロトコル・ポートのすべてに最初に一致した行で終了）"))
+        if "ssh" in edits:
+            print(tr("A broad bypass above the SSH restrictions takes precedence. Check their relative positions below.",
+                     "SSH 制限より上に広い bypass があれば、そちらが優先されます。以下の順序を確認してください。"))
+        for index, row in enumerate(result["rules"], 1):
+            print(f"  #{index} {safe(row['from'])} | {safe(row['protocol'])} / {safe(row['ports'])} | {safe(row['action'])}")
+        # Saving a file does not imply that its SSH rules have ever been applied.
+        ssh_changed = ("ssh" in edits or bool(old_ssh)
+                       or ("web" in edits and ssh_port in web_ports))
+        scripted_audit = None
+        test_mail = False
+        def decide():
+            nonlocal scripted_audit, test_mail
+            action = q.ask("action", tr("Choose how to proceed", "適用方法"), "audit", choices={"audit": tr("observe without blocking", "遮断せず観察"), "enforce": tr("start blocking", "遮断開始"), "save": tr("save only", "保存のみ"), "cancel": tr("cancel", "取消")})
+            if q.data is not None:
+                if action == "audit":
+                    scripted_audit = q.ask("audit_action", tr("After one counter sample", "カウンターの確認後"), choices={"finish": tr("finish", "終了"), "enforce": tr("start blocking", "遮断開始")})
+                if mail and action != "cancel":
+                    test_mail = q.yes("send_test", tr("Send a test email?", "テストメールを送信しますか。"), False)
+                if (action == "enforce" or scripted_audit == "enforce") and ssh_changed and not sys.stdin.isatty():
+                    raise ValueError(tr("SSH enforcement needs a terminal for timed confirmation. Choose audit or save.", "SSH 遮断開始の期限付き確認には端末が必要です。監査または保存を選んでください。"))
+            q.complete()
+            return action
+        text = candidate.replace("\n", "\r\n") if crlf else candidate
+        action = save_candidate(path, original, text, preview, ip, ssh_port, decide)
+        if action == "cancel":
+            return
+        print(tr("Configuration saved:", "設定を保存しました:"), safe(path))
+        if mail:
+            print(tr("Test email sender / recipient:", "テストメール 差出人 / 宛先:"), safe(mail["from"]), "/", safe(mail["to"]))
+            if q.data is None:
+                test_mail = q.yes("send_test", tr("Send a test email?", "テストメールを送信しますか。"), False)
+            if test_mail:
+                try:
+                    send_mail(mail, tr("GeoFilter test message", "GeoFilter テストメール"), tr("Test delivery from GeoFilter.", "GeoFilter からのテスト送信です。"))
+                except OSError as exc:
+                    raise ValueError(tr("Local SMTP delivery failed. Check the listener on 127.0.0.1:25.", "ローカル SMTP に送信できません。127.0.0.1:25 の待ち受けを確認してください。")) from exc
+                print(tr("Accepted by SMTP. Check the inbox, then the delivery queue and mail log.", "SMTP が受け付けました。受信箱、未着なら配送キューとメールログを確認してください。"))
+        if action == "save":
+            return
+        if apply(path, action, ssh_changed) is False or action == "enforce":
+            return
+        if scripted_audit:
+            mode, rows = counters()
+            print(tr("Received / would block (packets):", "受信 / うち遮断予定（パケット）:") if mode == "audit" else tr("Received / blocked (packets):", "受信 / うち遮断（パケット）:"))
+            for selector, rx, denied in rows:
+                print(safe(selector), rx, denied)
+            next_action = scripted_audit
+        else:
+            next_action = live_audit(counters, setup=True)
+        if next_action == "edit":
+            continue
+        if next_action == "enforce":
+            apply(path, "enforce", ssh_changed)
+        return

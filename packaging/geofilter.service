@@ -1,0 +1,20 @@
+[Unit]
+Description=Restore the confirmed GeoFilter policy
+After=local-fs.target nftables.service firewalld.service ufw.service
+Wants=network-pre.target
+Before=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/geofilter --restore
+ExecReload=/usr/bin/geofilter --restore
+ExecStop=/usr/bin/geofilter --shutdown
+StateDirectory=geofilter
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

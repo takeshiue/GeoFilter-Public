@@ -1,0 +1,6 @@
+{
+  "config_version": 1,
+  "notes": "TCP 25 receives mail from remote servers, and country restrictions may delay or prevent legitimate delivery. TCP 465 and 587 are for mail submission. Verify who needs access before adding these ports.",
+  "ports": [80, 443],
+  "exceptions": []
+}

@@ -1,0 +1,99 @@
+# GeoFilter Web route: direct 759ce0be809855e43b9b0c4bd0b73663d7df1b36489a3d46e7bed8ae14aa15cb
+config_version = 5
+
+# このホストに届く新規の TCP・UDP 通信を対象とします。ICMP・ICMPv6 は対象外です。
+# 各行の from（送信元）、protocol、ports がすべて一致すると、その行の action で判定が終わります。
+# 一致しなければ次の行へ進みます。bypass または全行無一致なら既存のファイアウォールに渡します。
+# block は遮断、監査モードでは遮断せず計数します。上からの順番が --status のルール番号です。
+# 個別の条件を先に書きます。例えば特定の LAN を遮断する場合は、先頭の bypass より前に追加します。
+# lo の通信と、接続追跡で確認できた DNS・NTP・メールなどの応答はルール評価の前に通過します。
+# 既存の nftables が reload 時に flush ruleset を実行すると、このテーブルも消えます。
+# 直後に sudo geofilter --restore で確定済みポリシーを復元し、sudo geofilter --status で確認します。
+rules = [
+    # 国別遮断を手書きする場合は !SELECT_COUNTRY を !JP など実際の条件に置き換えます。
+    # CDNバイパスは既定で無効。Fastlyを通す場合の例（下の [cdn.fastly] も有効にします）。
+# GeoFilter Easy Setup: web.example be408d13b11b45ac235f8b3b1410d14423d47bd7660335af1fa34bd5e3de3813
+    # { from = cdn:fastly, protocol = tcp, ports = [80, 443], action = bypass },
+# GeoFilter Easy Setup: web.ai 8e2c585565ff618b4528ec91a96904cb4836e728ebb106d298a1b339df015f9e
+    { from = { any_of = ["ai:openai-search", "ai:openai-user", "ai:google-agent"] }, protocol = "tcp", ports = [80, 443], action = "bypass" },
+# GeoFilter Easy Setup: web.search e673fb020f9c5c7ea73159f8842ba79c0cdcb2b882305cfbd804371cfb9aca8e
+    { from = { any_of = ["crawler:google-common", "crawler:bingbot"] }, protocol = "tcp", ports = [80, 443], action = "bypass" },
+# GeoFilter Easy Setup: local.private 8802cac33d03c420e724c01dea25ef017f244846a9321b03f9db82e4888b929f
+    { from = { any_of = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"] }, protocol = "ALL", ports = "ALL", action = "bypass" },
+# GeoFilter Easy Setup: local.link 47bd55802d6b05aa111103b4e0f4ad9f0ed1c3b0019a97ace3d3079147bdcdd0
+    { from = { any_of = ["169.254.0.0/16", "fe80::/10"] }, protocol = "ALL", ports = "ALL", action = "bypass" },
+# GeoFilter Easy Setup: web.country 970994a1d9ca900a08173ce1dcf05312cf1c7d2e72e6f81835115aac3553f105
+    { from = "!SELECT_COUNTRY", protocol = "tcp", ports = [80, 443], action = "block" },
+]
+
+# from は必須です。ALL は全送信元、JP は日本、!JP は日本以外と国不明に一致します。
+# IPv4・IPv6 の個別 IP と CIDR、AS 番号、登録済み CDN、Tor 出口も指定できます。
+# any_of はいずれか、all_of は同じ送信元 IP がすべてを満たすときに一致します。
+# protocol = ALL は TCP と UDP の両方。ports = ALL は SSH・SMTP を含む全宛先ポートです。
+# GeoFilter のルール値は引用符を省略できます。引用符付きでも同じ意味になります。
+# TCP 25 の遮断は海外からの正当なメール配送に影響します。465・587 は利用者の接続元を確認してください。
+
+# 以下は追加例です。使う行を選び、rules の中の適切な位置に追加してください。
+# 管理用 SSH を登録元のみに制限する場合は、実際のアドレス・ポートに置き換え、
+# 既存の広い bypass より前にこの2行を置きます。別の SSH セッションで新規ログインを確認してください。
+# { from = { any_of = [192.0.2.10, 2001:db8:10::/64] }, protocol = tcp, ports = [22], action = bypass },
+# { from = ALL, protocol = tcp, ports = [22], action = block },
+#
+# HTTP/3 も日本からのみにする場合。初期設定では UDP 443 は無制限です。
+# { from = !JP, protocol = udp, ports = [443], action = block },
+#
+# 米国と判定された Fastly の通信を通す場合は [cdn.fastly] を有効にし、Web の block より前に置きます。
+# ここでの国はサーバーから見える CDN の送信元です。閲覧者の国別制限は CDN 側で設定します。
+# { from = { all_of = [US, cdn:fastly] }, protocol = tcp, ports = [443], action = bypass },
+
+[auto_update]
+enabled = false
+time = "04:00"
+
+# Tor の出口はこのホストに接続する最後の中継点です。有効時に公式の出口リストを取得します。
+# from = tor を指定した行でのみ action を実行します。
+[tor]
+enabled = false
+
+# 有効にすると一致したルールの判定（bypass・遮断・監査での遮断相当）をカーネルログに出力します。
+# ログには送信元・宛先、判定世代、ルール番号が含まれます。通常は無効です。
+# レート制限を超えるパケットもカウンターで集計します。確認には sudo journalctl -k を使います。
+[debug]
+enabled = false
+
+# ローカル SMTP を使う更新差分通知の例。適用差分は日次、異常候補の保留・拒否は即時に通知します。
+# [mail]
+# from = "geofilter@example.invalid"
+# to = "ops@example.invalid"
+
+# 国別判定では既定の DB-IP Country Lite を使用します。保存先を変更する場合だけ指定します。
+# 定期更新で /var/lib/geofilter の外に保存する例（GeoFilter 専用ディレクトリ）：
+# sudo install -d -m 0700 -o root -g root /srv/geofilter-data
+# sudo systemctl edit geofilter-update.service で次の2行を、先頭の # を除いて保存します。
+# [Service]
+# ReadWritePaths=/srv/geofilter-data
+# sudo systemctl daemon-reload 後、data_file に /srv/geofilter-data/ 内のファイルを指定します。
+# 更新時は一時ファイルを作って置換するため、ReadWritePaths には親ディレクトリを指定します。
+# [geoip]
+# data_file = "/var/lib/geofilter/geoip/dbip-country-lite.csv.gz"
+
+# ASN を使う場合は DB-IP IP to ASN Lite の保存先を設定します。ルールの指定例は from = AS64500 です。
+# [asn]
+# data_file = "/var/lib/geofilter/asn/dbip-asn-lite.csv.gz"
+
+# 各 CDN の公式 IP 範囲を取得します。定義しただけでは bypass や block は発生しません。
+# 取得に失敗した場合は前回の正常データを使います。
+# [cdn.cloudflare]
+# data_file = "/var/lib/geofilter/cdn/cloudflare.json"
+#
+# [cdn.fastly]
+# data_file = "/var/lib/geofilter/cdn/fastly.json"
+#
+# CloudFront はオリジン接続用範囲だけに一致します。ルール指定は from = cdn:cloudfront。
+# [cdn.cloudfront]
+# data_file = "/var/lib/geofilter/cdn/cloudfront.json"
+
+# 直近の世代と保持日数内に有効だった世代を残します。両方の値は既定値より増やせます。
+# [history]
+# keep_generations = 5
+# keep_days = 30

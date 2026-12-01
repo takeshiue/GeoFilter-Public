@@ -1,0 +1,15 @@
+[Unit]
+Description=Refresh GeoFilter's confirmed IP datasets
+Wants=network-online.target
+After=network-online.target geofilter.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/geofilter --scheduled
+StateDirectory=geofilter
+StateDirectoryMode=0700
+# Each feed has its own deadline. Let dataset validation and the policy commit finish.
+TimeoutStartSec=infinity
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    if ! systemctl stop 'geofilter-expire-*.timer' 'geofilter-expire-*.service' \
+            geofilter-update.timer geofilter-notify.timer geofilter-update.service geofilter-notify.service geofilter.service; then
+        if systemctl is-active --quiet 'geofilter-expire-*.timer' 'geofilter-expire-*.service' \
+                geofilter-update.timer geofilter-notify.timer geofilter-update.service geofilter-notify.service geofilter.service; then
+            echo "GeoFilter is still active; stop it before removing the package." >&2
+            exit 1
+        fi
+    fi
+    if [ -f /var/lib/geofilter/state.json ]; then
+        /usr/bin/geofilter --shutdown || exit 1
+    fi
+fi

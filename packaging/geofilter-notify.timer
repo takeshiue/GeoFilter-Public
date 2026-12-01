@@ -1,0 +1,9 @@
+[Unit]
+Description=Send GeoFilter dataset change notifications daily
+
+[Timer]
+OnCalendar=daily
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,106 @@
+%global python_executable /usr/bin/python3.12
+
+Name:           geofilter
+Version:        0.6.0
+Release:        2
+Summary:        Country and IP filtering for Linux host services
+License:        GPL-3.0-only
+Source0:        %{name}-%{version}.tar.gz
+BuildArch:      noarch
+BuildRequires:  systemd-rpm-macros
+BuildRequires:  %{python_executable}
+Requires:       %{python_executable}
+Requires:       nftables
+Requires:       systemd
+Requires:       ca-certificates
+Requires(preun): systemd
+Requires(preun): nftables
+Requires(preun): %{python_executable}
+Requires(post):  systemd
+Requires(postun): systemd
+
+%description
+Restrict selected inbound TCP and UDP ports using DB-IP Country Lite and
+nftables. Evaluate ordered source rules and monitor packets in audit mode.
+
+%prep
+%setup -q
+
+%install
+sh packaging/stage.sh "%{buildroot}" "%{python_executable}" "%{_unitdir}"
+
+%check
+"%{buildroot}%{_bindir}/geofilter" --version | grep -Fx "GeoFilter v%{version}"
+"%{buildroot}%{_bindir}/geofilter" --help >/dev/null
+
+%post
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || :
+fi
+
+%preun
+if [ "$1" -eq 0 ]; then
+    if [ -d /run/systemd/system ]; then
+        if ! systemctl stop 'geofilter-expire-*.timer' 'geofilter-expire-*.service' \
+                geofilter-update.timer geofilter-notify.timer geofilter-update.service geofilter-notify.service geofilter.service; then
+            if systemctl is-active --quiet 'geofilter-expire-*.timer' 'geofilter-expire-*.service' \
+                    geofilter-update.timer geofilter-notify.timer geofilter-update.service geofilter-notify.service geofilter.service; then
+                echo "GeoFilter is still active; stop it before removing the package." >&2
+                exit 1
+            fi
+        fi
+        if [ -f /var/lib/geofilter/state.json ]; then
+            %{_bindir}/geofilter --shutdown || exit 1
+        fi
+    fi
+    systemctl --root=/ disable geofilter-update.timer geofilter-notify.timer geofilter.service || :
+    schedule=/etc/systemd/system/geofilter-update.timer.d/10-geofilter-schedule.conf
+    rm -f -- "$schedule"
+    rmdir "${schedule%/*}" 2>/dev/null || :
+fi
+
+%postun
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || :
+fi
+
+%files
+%dir %{_sysconfdir}/geofilter
+%config(noreplace) %attr(0640,root,root) %{_sysconfdir}/geofilter/config.toml
+%{_bindir}/geofilter
+%{_prefix}/lib/geofilter
+%{_unitdir}/geofilter.service
+%{_unitdir}/geofilter-update.service
+%{_unitdir}/geofilter-update.timer
+%{_unitdir}/geofilter-notify.service
+%{_unitdir}/geofilter-notify.timer
+%{_mandir}/man8/geofilter.8*
+%lang(ja) %{_mandir}/ja/man8/geofilter.8*
+%dir %{_docdir}/%{name}
+%doc %{_docdir}/%{name}/examples
+%license %{_docdir}/%{name}/LICENSE
+
+%changelog
+* Tue Dec 01 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.6.0-2
+- License the GeoFilter software under GPL version 3 only.
+
+* Mon Nov 30 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.6.0-1
+- Add AI and crawler IP rules, CDN-aware setup and guarded dataset updates.
+
+* Mon Nov 30 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.5.0-1
+- Add ordered source predicates, policy generations, easy setup and live audit.
+
+* Sun Nov 29 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.4.0-1
+- Support ordered TCP/UDP rules, wildcard ports and IP-only policy lookup.
+
+* Sun Nov 29 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.3.0-1
+- Add version 2 port-specific block rules and show the active conditions in status.
+
+* Sun Nov 29 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.2.0-1
+- Use a single RPM for AlmaLinux 8, 9 and 10.
+
+* Sun Nov 29 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.1.9-1
+- Set the GeoFilter version to v0.1.9.
+
+* Sun Nov 29 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.0.0-1
+- Initial release.
