@@ -1,5 +1,29 @@
 geofilter (@VERSION@) noble; urgency=medium
 
+  * Simulate inbound rule decisions offline and compare source sets by generation.
+
+ -- Takeshi Uematsu <takeshi.uematsu@gmail.com>  Sun, 13 Dec 2026 07:00:00 +0900
+
+geofilter (0.6.1-3) noble; urgency=medium
+
+  * Keep the package revision in sync with the SELinux fix in the RPM.
+
+ -- Takeshi Uematsu <takeshi.uematsu@gmail.com>  Sun, 13 Dec 2026 06:35:00 +0900
+
+geofilter (0.6.1-2) noble; urgency=medium
+
+  * Document HTTPS origin setup behind Cloudflare in both manuals.
+
+ -- Takeshi Uematsu <takeshi.uematsu@gmail.com>  Sun, 13 Dec 2026 00:00:00 +0900
+
+geofilter (0.6.1-1) noble; urgency=medium
+
+  * Clarify Easy Setup prompts and group status output with optional fetch details.
+
+ -- Takeshi Uematsu <takeshi.uematsu@gmail.com>  Thu, 03 Dec 2026 00:00:00 +0900
+
+geofilter (0.6.0-2) noble; urgency=medium
+
   * License the GeoFilter software under GPL version 3 only.
 
  -- Takeshi Uematsu <takeshi.uematsu@gmail.com>  Tue, 01 Dec 2026 00:00:00 +0900

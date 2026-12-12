@@ -3,7 +3,7 @@
 geofilter \- filter inbound TCP and UDP by source address
 .SH SYNOPSIS
 .B geofilter
-.RB [ --help " | " --version " | " --status " | " --apply " | " --update " | " --rollback " | " --live-audit ]
+.RB [ --help " | " -v " | " --version " | " --status " | " --apply " | " --update " | " --rollback " | " --live-audit ]
 .br
 .B geofilter --easy-setup
 .RI [ "--answers " FILE ]
@@ -13,11 +13,18 @@ geofilter \- filter inbound TCP and UDP by source address
 .RI [ "--port " PORT ]
 .RB [ "--protocol tcp" | "udp" ]
 .br
+.B geofilter --simulate
+.I --from=SOURCE
+.RB [ --protocol=tcp | udp ]
+.RI [ --port= N ]
+.RI [ --interface= IFNAME ]
+.RI [ --config= FILE " | " --generation= ID ]
+.br
 .B geofilter --approve-candidate
 .I SOURCE SHA256
 .SH CONFIGURATION
 Ubuntu and AlmaLinux use /etc/geofilter/config.toml.
-The v0.6.0 package example and Easy Setup use config_version = 5. Existing format 4 configurations still support manual application, data updates and restoration. Carry over any manual rules before using Easy Setup with format 5.
+The v0.7.0 package example and Easy Setup use config_version = 5. Existing format 4 configurations still support manual application, data updates and restoration. Carry over any manual rules before using Easy Setup with format 5.
 After a package upgrade, compare your local configuration with /usr/share/doc/geofilter/examples/config.toml.
 .PP
 Each rule specifies from, protocol, ports and action. Replace the management address in this SSH example with your own.
@@ -47,7 +54,7 @@ To restrict an internal network, place its rule before the broader bypass.
 Filtering SMTP port 25 may interfere with legitimate international mail.
 .SH INTERACTIVE SETUP AND LIVE AUDIT
 .B --easy-setup
-first asks whether to bypass your CDN for Web traffic. Choose direct (default), a CDN, or SSH only by number. After choosing a CDN, select its providers or relay addresses and whether to accept direct Web connections as well. CDN-only mode bypasses those relays and blocks remaining Web traffic before local bypasses. Check visitor countries and crawlers at the CDN.
+shows four steps: Web access, SSH access, email notifications, and review. There are 6 to 17 questions through the review decision. First indicate whether the website uses a CDN, or skip Web to configure SSH only. If using a CDN, decide whether the host also accepts direct connections. For direct access, select the allowed countries before choosing exceptions. CDN-only mode allows the selected relay addresses and blocks remaining Web traffic before local bypasses. Check visitor countries and crawlers at the CDN.
 With direct or mixed access, ai_bypass and crawler_bypass default to true. The AI group matches OAI-SearchBot, ChatGPT-User and Google's user-triggered agents. Google's shared agent ranges cannot uniquely identify Gemini. Search matches Google's common crawlers and Bingbot. HTTP/3 adds UDP 443.
 Review the changes and rule order, then choose audit, enforce or save only.
 The wizard uses Japanese for an effective Japanese locale and English otherwise. Choose the countries separately.
@@ -66,6 +73,123 @@ action = "save"
 .B --live-audit
 displays received packets and the subset that would be dropped, or actual drops in enforcement mode.
 Counts include packets on established SSH connections. Normal monitoring stores no source addresses.
+.SH HTTPS via Cloudflare
+For a new origin that terminates TCP 443 on the host and manages SSH separately.
+Traffic forwarded directly to a Docker bridge is outside this example.
+Back up any existing configuration. Save the following as answers.toml.
+It leaves SSH rules alone and disables email notifications.
+It does not restrict HTTP or HTTP/3. Close unused listeners separately.
+.nf
+scope = "web"
+web_path = "cdn_only"
+cdn_providers = ["cloudflare"]
+http = false
+http3 = false
+mail_enabled = false
+action = "save"
+.fi
+Under sudo the effective user is root. Review the answers and pass a root-owned temporary copy.
+.nf
+f=$(sudo mktemp /run/geofilter.XXXXXXXX) &&
+  sudo install -m 0600 -o root -g root answers.toml "$f" &&
+  sudo geofilter --easy-setup --answers "$f" &&
+  sudo rm -- "$f"
+.fi
+On failure, remove the temporary copy if created and resolve the error before continuing.
+Saving does not apply the rules.
+.PP
+In /etc/geofilter/config.toml verify that the Cloudflare bypass precedes the catch-all block for TCP 443.
+For daily updates change enabled to true in the existing [auto_update] section and check time.
+Keep the SSH session open. Set CF_IP to an IP in the official ranges and ADMIN_IP to your management address.
+Replace 22 with the actual SSH port.
+.nf
+sudo geofilter --apply --audit
+sudo geofilter --status
+sudo geofilter --check-network "$CF_IP" --protocol tcp --port 443
+sudo geofilter --check-network 192.0.2.1 --protocol tcp --port 443
+sudo geofilter --check-network "$ADMIN_IP" --protocol tcp --port 22
+.fi
+Expect a pass for Cloudflare, a would-be drop for the outside address and no drop for the management connection.
+Check that a fresh origin connection increases the port 443 receive count. Stay in audit mode if any result differs.
+.PP
+After verification, run sudo geofilter --apply to enforce. Log in again over SSH from another terminal.
+If prompted, confirm in the original terminal after reconnecting.
+Verify web access before enabling restoration at boot. Applying the policy configures the daily timer.
+Check that both units are enabled and active and that the next run is scheduled.
+.nf
+sudo systemctl enable --now geofilter.service
+systemctl is-enabled geofilter.service geofilter-update.timer
+systemctl is-active geofilter.service geofilter-update.timer
+systemctl list-timers geofilter-update.timer
+sudo geofilter --status
+.fi
+.SH TRAFFIC SIMULATION
+.na
+.nh
+.B --simulate
+evaluates new inbound traffic under format 4 and 5 policies.
+It makes no connections, fetches no data and changes no settings.
+The first rule matching source, protocol and destination port ends the decision.
+A bypass or no match passes traffic on to the existing firewall.
+This does not guarantee a successful connection.
+.SS Specifying a source
+Specify --from once. The left column shows format 5 configuration values.
+The right column shows the corresponding command arguments.
+.nf
+from = "192.0.2.0/24"         --from=192.0.2.0/24
+from = "asn:10010"            --from=asn:10010
+from = "not:JP"               --from=not:JP
+from = "any_of:JP,US"         --from=any_of:JP,US
+from = "all_of:not:JP,not:US" --from=all_of:not:JP,not:US
+.fi
+Use the network address for a CIDR. IPv6 is supported.
+Use asn: with a number from 1 to 4294967295 without leading zeros.
+Use not: only with a country. Use any_of for alternatives or all_of
+when the same IP must meet every condition.
+Quote shorthand containing commas in the configuration.
+The older forms AS10010, !JP and inline tables remain valid.
+In Bash, quote --from='!JP' and --from='{ any_of = [JP, US] }'.
+.SS Examples
+.nf
+geofilter --simulate --from=192.0.2.10 --port=22
+geofilter --simulate --from=asn:10010 --protocol=udp --port=443
+geofilter --simulate --from=all_of:not:JP,not:US --port=443
+.fi
+A port alone selects TCP. Omit the port to see individual ports and other ports.
+Omit both arguments for separate TCP and UDP results.
+The default assumes a non-loopback interface.
+With --interface=lo, packets pass before any individual rule.
+.PP
+Suppose AS10010 contained only 192.0.2.0/24.
+For TCP 22, rule 1 bypasses 192.0.2.10 and rule 2 blocks AS10010.
+The management address .10 passes at rule 1. Address .20 in the same ASN
+is blocked at rule 2. Swapping the rules also blocks the management address.
+.PP
+With the original order, --from=asn:10010 --port=22 in enforcement mode
+gives the following breakdown.
+.nf
+IPv4  Mixed  256 addresses
+  #1  Bypass    1 address    192.0.2.10
+  #2  Block   255 addresses  remaining ranges
+IPv6  Empty source set
+.fi
+Counts refer to distinct IP addresses. In audit mode, would-be drops pass on.
+.SS Policies and data
+Compare the active policy, including a provisional one, with the result of
+enforcing the candidate. A saved policy has no effect while filtering is stopped.
+Use --config to select a candidate file. The default is the standard configuration.
+Use --generation to examine a retained generation alone.
+It cannot be combined with --config.
+.PP
+ASN and country lookups require verified local data.
+An unlisted ASN or an empty intersection gives an empty source set.
+Missing data or a digest mismatch prevents evaluation.
+Results from the other policy remain available if it can be evaluated.
+Exit status is 0 for a decision (including blocked, mixed and empty results),
+1 if any evaluation fails, or 2 for invalid input.
+See geofilter --simulate --help for options.
+.ad b
+.hy
 .SH OPERATION
 .TP
 .B --apply
@@ -73,12 +197,15 @@ Apply the edited configuration. Add --audit to observe would-be drops.
 When restricting SSH, verify a new login in a second session before explicitly confirming the provisional policy in the original terminal.
 Use systemctl enable --now geofilter.service for boot restoration.
 .TP
-.B --status
-Display the mode, rule numbers, source conditions, actions and counters.
+.B --status [--detail]
+Display the mode, ordered rules, port counters, active data sources and update warnings in separate sections. Add --detail for fetch times, record counts and ranges added or removed in the last fetch or candidate.
 Drop counters count actual dropped packets in enforcement mode and would-be drops in audit mode.
+On a fresh installation, "table absent" means that no GeoFilter policy is active.
+For other input chains the number in parentheses is the hook priority. Lower numbers run first.
 .TP
 .B --check-network
 Show decisions for a source IP or CIDR. Specify a port for the matching rule, its conditions and the reason. The default protocol for a given port is TCP. An unmatched source passes. Output distinguishes the active and candidate policies. Add --generation with the logged generation ID to replay a decision using the retained configuration and data.
+If the source overlaps a loopback range, the output distinguishes arrivals on lo from other interfaces.
 .TP
 .B --update
 Refresh confirmed policy data. Add --force to download again. Enable daily updates with enabled and time in [auto_update].
@@ -99,7 +226,7 @@ Run sudo systemctl daemon-reload and set data_file to a file in the directory.
 Atomic replacement requires write access to the parent directory to create temporary files.
 .TP
 .B --approve-candidate SOURCE SHA256
-Inspect the feed, ranges and SHA-256 in --status before approving a held candidate. The next apply or update may use that exact candidate. CDN, AI and search feeds covering all IPv4 or all IPv6 addresses are rejected and cannot be approved. Other feeds in these three groups are held if their combined ranges include IPv4 /1 through /6 or IPv6 /1.
+Inspect the feed, ranges and SHA-256 in --status --detail before approving a held candidate. The next apply or update may use that exact candidate. CDN, AI and search feeds covering all IPv4 or all IPv6 addresses are rejected and cannot be approved. Other feeds in these three groups are held if their combined ranges include IPv4 /1 through /6 or IPv6 /1.
 .TP
 .B --rollback
 Swap the active and previous confirmed policy and data. A second rollback swaps them back. The editable configuration stays on disk.

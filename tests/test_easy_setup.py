@@ -151,6 +151,13 @@ class SetupTest(unittest.TestCase):
         self.assertIn(manual, self.path.read_text())
         self.assertEqual(self.identified(self.path.read_text())[0][1]["from"], "192.0.2.10")
 
+    def test_shorthand_manual_source_survives_repeated_setup(self):
+        manual = '\n    { from = "all_of:JP,asn:10010", protocol = tcp, ports = [8443], action = block },'
+        self.path.write_text(self.ui.template().replace("rules = [", "rules = [" + manual))
+        for answers in (self.web(), self.ssh()):
+            self.run_setup(answers)
+            self.assertEqual(self.path.read_text().count(manual), 1)
+
     def test_kept_service_ports_checked_without_restricting_manual_rules(self):
         ssh443 = self.ssh().replace("2222", "443")
         for original, conflicting in ((self.cdn(), ssh443), (ssh443, self.cdn())):
@@ -240,11 +247,56 @@ class SetupTest(unittest.TestCase):
         self.path.unlink()
         with (patch.dict(os.environ, {"LC_ALL": "ja_JP", "SSH_CONNECTION": ""}),
               patch.object(sys.stdin, "isatty", return_value=True),
-              patch("builtins.input", side_effect=["9", "1", "2", "JP, US", "2", "1", "1", "1", "2", "3"]) as inputs):
+              patch("builtins.input", side_effect=["9", "1", "JP, US", "2", "1", "1", "1", "2", "2", "3"]) as inputs):
             output = self.run_setup("", interactive=True)
-        self.assertEqual(inputs.call_args_list[0].args[0].strip(), "公開WebへのCDNからの接続をバイパスしますか？ 1)いいえ（既定）  2)はい  3)SSHのみ")
+        prompts = [call.args[0] for call in inputs.call_args_list]
+        self.assertIn("CDN を使っていますか？", prompts[0])
+        self.assertEqual(prompts[0], prompts[1])
+        self.assertIn("\n\n  1) いいえ", prompts[0])
+        self.assertTrue(prompts[0].endswith("\n回答: "))
+        for prompt, title, service in ((prompts[5], "AIサービスによるページ取得", "OpenAI や Google"),
+                                       (prompts[6], "検索エンジンによるページ巡回", "Google や Bing")):
+            self.assertIn(title + "\n\n" + service, prompt)
+            self.assertIn("1) 許可した国以外からのアクセスも許可します（既定）\n  2) 国別の制限に従う", prompt)
+        self.assertIn("問9 ", prompts[-1])
+        self.assertIn("6～17問", output)
+        self.assertIn("[4/4] 内容確認と適用", output)
         self.assertIn("評価順", output)
         self.assertEqual(self.path.read_bytes(), expected)
+
+    def test_interactive_audit_only_enforces_on_monitor_request(self):
+        for decision in ("finish", "enforce"):
+            with (self.subTest(decision=decision), patch.object(sys.stdin, "isatty", return_value=True),
+                  patch("builtins.input", side_effect=["1", "JP", "2", "2", "1", "1", "2", "2", "1"]),
+                  patch.object(self.ui, "live_audit", return_value=decision)):
+                self.apply.reset_mock()
+                self.run_setup("", interactive=True)
+                modes = [call.args[1] for call in self.apply.call_args_list]
+                self.assertEqual(modes, ["audit", "enforce"] if decision == "enforce" else ["audit"])
+
+    def test_interactive_question_counts_and_ssh_grouping(self):
+        paths = [
+            (["3", "22", "2", "JP", "2", "4"], 6),
+            (["2", "1", "JP", "2", "2", "4", "192.0.2.10", "1", "1",
+              "1", "22", "2", "JP", "1", "ops@example.test", "filter@example.test", "4"], 17),
+        ]
+        for answers, count in paths:
+            with (self.subTest(count=count), patch.dict(os.environ, {"LC_ALL": "C"}),
+                  patch.object(sys.stdin, "isatty", return_value=True),
+                  patch("builtins.input", side_effect=answers) as inputs):
+                output = self.run_setup("", interactive=True)
+                prompts = [call.args[0] for call in inputs.call_args_list]
+                self.assertEqual(len(prompts), count)
+                self.assertTrue(prompts[-1].startswith(f"Q{count} "))
+                port = next(i for i, prompt in enumerate(prompts) if "Which TCP port" in prompt)
+                self.assertIn("identify allowed SSH sources", prompts[port + 1])
+                self.assertIn("JP,US", prompts[port + 2])
+                if count == 17:
+                    self.assertIn("Edit which sources", prompts[port - 1])
+                self.assertEqual([line[:5] for line in output.splitlines() if line.startswith("[") and "/4]" in line],
+                                 ["[1/4]", "[2/4]", "[3/4]", "[4/4]"])
+                self.assertFalse(self.path.exists())
+                self.apply.assert_not_called()
 
     def test_monitor_restores_real_terminal_on_exit(self):
         import pty

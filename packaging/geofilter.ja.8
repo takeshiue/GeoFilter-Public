@@ -3,7 +3,7 @@
 geofilter \- Linux ホストに届く TCP・UDP の送信元を照合する
 .SH 書式
 .B geofilter
-.RB [ --help " | " --version " | " --status " | " --apply " | " --update " | " --rollback " | " --live-audit ]
+.RB [ --help " | " -v " | " --version " | " --status " | " --apply " | " --update " | " --rollback " | " --live-audit ]
 .br
 .B geofilter --easy-setup
 .RI [ "--answers " FILE ]
@@ -13,11 +13,18 @@ geofilter \- Linux ホストに届く TCP・UDP の送信元を照合する
 .RI [ "--port " PORT ]
 .RB [ "--protocol tcp" | "udp" ]
 .br
+.B geofilter --simulate
+.I --from=SOURCE
+.RB [ --protocol=tcp | udp ]
+.RI [ --port= N ]
+.RI [ --interface= IFNAME ]
+.RI [ --config= FILE " | " --generation= ID ]
+.br
 .B geofilter --approve-candidate
 .I SOURCE SHA256
 .SH 設定
 標準設定は /etc/geofilter/config.toml。Ubuntu と AlmaLinux は同じ設定を使う。
-v0.6.0 の配布例と Easy Setup は config_version = 5 を使う。既存の形式4は手動適用・更新・復元できる。形式5で Easy Setup を使うときは手動ルールを引き継ぐ。
+v0.7.0 の配布例と Easy Setup は config_version = 5 を使う。既存の形式4は手動適用・更新・復元できる。形式5で Easy Setup を使うときは手動ルールを引き継ぐ。
 パッケージ更新後は、手元の設定と /usr/share/doc/geofilter/examples/config.toml の新しい配布用設定を照合する。
 .PP
 各行に from、protocol、ports、action を指定する。次の SSH 管理元は記入例。実際の接続元に置き換える。
@@ -44,7 +51,7 @@ CDN 経由では国判定の対象は CDN がオリジンに接続した送信�
 LAN に制限をかける場合は該当の bypass より前に個別ルールを置く。SMTP 用の TCP 25 を制限すると海外からの正当な配送に影響する。
 .SH 対話設定と監査
 .B --easy-setup
-の冒頭では公開 Web の接続経路を番号で指定する。既定は直接公開。CDN を選ぶと利用する CDN・中継元と、直通も許可するかを確認する。CDN 限定は中継元を許可し、ローカルの許可より先に残りの Web を遮断する。CDN 経由の閲覧者の国やクローラーは CDN 側で制御する。SSH のみも冒頭で選べる。
+は Web、SSH、メール通知、内容確認と適用の4段階。適用方法を選ぶまでに6～17問ある。冒頭ではサイトに CDN を使っているかを選ぶ。Web を飛ばして SSH だけを設定することもできる。CDN を使う場合は直通も受け付けるかを決める。直接接続を受ける場合は、先に許可国を決めてから例外を選ぶ。CDN 限定は選択した中継元を許可し、残りの Web 接続を遮断する。CDN 経由の閲覧者の国やクローラーは CDN 側で制御する。
 直接・混在時は ai_bypass と crawler_bypass が既定で有効になる。AI は OAI-SearchBot、ChatGPT-User、Google の利用者起点エージェントを対象とする。Google の共有 IP から Gemini だけを特定することはできない。検索は Google の一般クローラーと Bingbot を対象とする。HTTP/3 を選ぶと UDP 443 も判定する。
 差分と評価順を確認し、監査、遮断開始、設定のみ保存から選ぶ。
 日本語表示は有効なロケールが ja の場合。許可国は設問で指定する。
@@ -63,17 +70,128 @@ action = "save"
 .B --live-audit
 で既存ポリシーの受信数と、うち遮断予定（強制時は実遮断）のパケット数を見る。
 通常の観察で送信元 IP は保存しない。既存 SSH セッションのパケットも受信数に含む。
+.SH Cloudflare 経由の HTTPS
+ホストが TCP 443 を受け、SSH は別に管理する初回設定例。Docker のブリッジへ直接転送する通信は対象外。
+既存設定は先に退避する。次を \%answers.toml に保存する。SSH の設定には触れず、メール通知は無効になる。
+HTTP と HTTP/3 はこの例では制限しない。不要な待受は別途閉じる。
+.nf
+scope = "web"
+web_path = "cdn_only"
+cdn_providers = ["cloudflare"]
+http = false
+http3 = false
+mail_enabled = false
+action = "save"
+.fi
+sudo で実行すると回答の読み取り時の実行ユーザーは root になる。内容を確認し、root 所有の一時ファイルで渡す。
+.nf
+f=$(sudo mktemp /run/geofilter.XXXXXXXX) &&
+  sudo install -m 0600 -o root -g root answers.toml "$f" &&
+  sudo geofilter --easy-setup --answers "$f" &&
+  sudo rm -- "$f"
+.fi
+保存だけでは適用されない。
+失敗時は一時ファイルを削除して原因を調べる。
+.PP
+/etc/geofilter/config.toml で Cloudflare の bypass、残りの block の順を確認する。
+日次更新を行うには既存の [auto_update] の enabled を true に変更し、time を確認する。
+現 SSH 接続を維持する。CF_IP に公式範囲内の IP、ADMIN_IP に管理元 IP を設定し、22 は実際の SSH ポートに合わせる。
+.nf
+sudo geofilter --apply --audit
+sudo geofilter --status
+sudo geofilter --check-network "$CF_IP" --protocol tcp --port 443
+sudo geofilter --check-network 192.0.2.1 --protocol tcp --port 443
+sudo geofilter --check-network "$ADMIN_IP" --protocol tcp --port 22
+.fi
+Cloudflare は通過、範囲外は遮断予定、管理元は遮断対象外であることを確認する。
+オリジンへの新規接続で 443 番の受信数が増えることも確認する。想定と違えば監査のまま調査する。
+.PP
+確認後に sudo geofilter --apply で遮断を開始し、別端末から SSH に再接続する。仮適用なら再接続後に元の端末で確定する。
+Web の疎通も確認してから起動時の復元を有効にする。日次更新タイマーは適用時に設定される。両方が enabled かつ active で、次の更新予定があることを確認する。
+.nf
+sudo systemctl enable --now geofilter.service
+systemctl is-enabled geofilter.service geofilter-update.timer
+systemctl is-active geofilter.service geofilter-update.timer
+systemctl list-timers geofilter-update.timer
+sudo geofilter --status
+.fi
+.SH 通信シミュレーション
+.na
+.nh
+.B --simulate
+は形式4・5で新規受信を調べる。
+接続、外部取得、設定変更は行わない。
+送信元、プロトコル、宛先ポートがすべて一致した最初の行で終了する。
+bypass と無一致は後段のファイアウォールに渡す。接続の成功は保証しない。
+.SS 送信元の指定
+--from は1回指定する。左は形式5の設定、右はコマンドの引数。
+.nf
+from = "192.0.2.0/24"         --from=192.0.2.0/24
+from = "asn:10010"            --from=asn:10010
+from = "not:JP"               --from=not:JP
+from = "any_of:JP,US"         --from=any_of:JP,US
+from = "all_of:not:JP,not:US" --from=all_of:not:JP,not:US
+.fi
+CIDR はネットワークアドレスを指定する。IPv6 も使える。
+asn: は先頭ゼロなしの 1～4294967295、not: は国だけに使う。
+any_of はいずれか、all_of は同じ IP がすべての条件に一致することを表す。
+カンマを含む短縮表記は設定で必ず引用する。
+従来の AS10010、!JP、インラインテーブルも使える。
+Bash では --from='!JP' や --from='{ any_of = [JP, US] }' のように引用する。
+.SS 判定例
+.nf
+geofilter --simulate --from=192.0.2.10 --port=22
+geofilter --simulate --from=asn:10010 --protocol=udp --port=443
+geofilter --simulate --from=all_of:not:JP,not:US --port=443
+.fi
+ポートだけを指定すると TCP を調べる。
+ポートを省略すると個別ポートとその他を一覧にする。
+両方省略すると TCP と UDP を別々に調べる。
+既定は lo 以外のインターフェース。
+--interface=lo では個別ルールの前で通過する。
+.PP
+例えば AS10010 が仮に 192.0.2.0/24 だけを含むとする。
+TCP 22 について第1行で 192.0.2.10 を bypass、第2行で AS10010 を block とする。
+管理元 .10 は第1行で通過する。同じ ASN の .20 は第2行で遮断される。
+順序を入れ替えると管理元も遮断される。
+.PP
+元の順序で --from=asn:10010 --port=22 を強制モードで調べた場合の内訳を示す。
+.nf
+IPv4  混在  256アドレス
+  #1  通過    1アドレス    192.0.2.10
+  #2  遮断  255アドレス    残りの範囲
+IPv6  該当範囲なし
+.fi
+件数は重複を除いた IP の数。監査モードでは遮断予定の通信も通過する。
+.SS 設定とデータ
+適用中の設定（仮適用を含む）と変更案を強制した場合を比較する。
+停止中の保存設定は現在の通信に影響しない。
+--config で変更案を指定する。省略時は標準設定を使う。
+--generation では指定した保存世代だけを調べる。
+--config との併用はできない。
+.PP
+ASN や国などの照会には検証済みのローカルデータを使う。
+未掲載の ASN や条件の交わりが空なら「該当範囲なし」。
+原本の欠損やハッシュの不一致は「判定不能」。
+判定できる側の結果は残る。
+終了値は 0 が判定成功（遮断・混在・空集合を含む）、1 が判定不能、2 が入力エラー。
+引数の一覧は geofilter --simulate --help で確認する。
+.ad b
+.hy
 .SH 操作
 .TP
 .B --apply
 編集した設定を適用する。監査は --audit を併用する。管理用 SSH を制限するときは仮適用中に別の SSH セッションで新規ログインし、元の端末で明示確定する。起動時の復元は systemctl enable --now geofilter.service。
 .TP
-.B --status
-適用モード、ルール番号、条件、action、カウンターを表示する。遮断カウンターは強制時に遮断したパケット、監査時に遮断相当のパケットを示す。
+.B --status [--detail]
+適用モード、ルールの評価順、ポート別カウンター、使用データ、更新異常を項目別に表示する。--detail を加えると取得日時、件数、直近の取得と更新候補で追加・削除された範囲も表示する。遮断カウンターは強制時に遮断したパケット、監査時に遮断相当のパケットを示す。
+新規インストール直後の "table absent" は GeoFilter のルールが未適用であることを示す。
+"other input chain" の括弧内は既存チェーンの優先度で、値が小さい順に評価する。
 .TP
 .B --check-network
 送信元 IP・CIDR の判定を確認する。ポートを指定すると特定の通信に一致した番号、条件と理由を表示する（既定は TCP）。無一致は通過。対象は適用中と候補で区別する。
 --generation にログの世代 ID を渡すと、保持中の設定とデータで当時の判定を照合できる。
+ループバック範囲と重なる照会では lo とそれ以外のインターフェースを区別して表示する。
 .TP
 .B --update
 確定済みのポリシーが使うデータを更新する。--force で再取得する。
@@ -95,7 +213,7 @@ sudo systemctl daemon-reload を実行し、data_file にこのディレクト�
 更新は一時ファイルを作成してから置き換えるため、親ディレクトリ全体への書き込みが必要になる。
 .TP
 .B --approve-candidate SOURCE SHA256
-保留候補は --status で取得先・範囲・SHA-256 を確認し、採用する場合に指定する。確認した候補と同じ内容を次回の適用・更新で使用できる。CDN・AI・検索の取得先ごとに CIDR の和集合を検査し、IPv4 または IPv6 の全域を覆う候補は拒否し承認も受け付けない。全域未満で IPv4 の /1～/6 または IPv6 の /1 を含む候補は保留する。
+保留候補は --status --detail で取得先・範囲・SHA-256 を確認し、採用する場合に指定する。確認した候補と同じ内容を次回の適用・更新で使用できる。CDN・AI・検索の取得先ごとに CIDR の和集合を検査し、IPv4 または IPv6 の全域を覆う候補は拒否し承認も受け付けない。全域未満で IPv4 の /1～/6 または IPv6 の /1 を含む候補は保留する。
 .TP
 .B --rollback
 適用中と直前の確定済み世代を交換する。続けてもう一度実行すると交換前に戻る。ローカルの編集用設定はそのまま保持する。

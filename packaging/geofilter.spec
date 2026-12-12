@@ -1,8 +1,8 @@
 %global python_executable /usr/bin/python3.12
 
 Name:           geofilter
-Version:        0.6.0
-Release:        2
+Version:        0.7.0
+Release:        1
 Summary:        Country and IP filtering for Linux host services
 License:        GPL-3.0-only
 Source0:        %{name}-%{version}.tar.gz
@@ -28,8 +28,11 @@ nftables. Evaluate ordered source rules and monitor packets in audit mode.
 
 %install
 sh packaging/stage.sh "%{buildroot}" "%{python_executable}" "%{_unitdir}"
+# Starting the lib_t script directly leaves systemd in init_t, blocking nft under NoNewPrivileges.
+sed -i 's|=/usr/bin/geofilter |=%{python_executable} /usr/bin/geofilter |' "%{buildroot}%{_unitdir}"/geofilter*.service
 
 %check
+test "$(grep -h '^Exec.*=%{python_executable} /usr/bin/geofilter ' "%{buildroot}%{_unitdir}"/geofilter*.service | wc -l)" -eq 5
 "%{buildroot}%{_bindir}/geofilter" --version | grep -Fx "GeoFilter v%{version}"
 "%{buildroot}%{_bindir}/geofilter" --help >/dev/null
 
@@ -81,6 +84,18 @@ fi
 %license %{_docdir}/%{name}/LICENSE
 
 %changelog
+* Sun Dec 13 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.7.0-1
+- Simulate inbound rule decisions offline and compare source sets by generation.
+
+* Sun Dec 13 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.6.1-3
+- Start systemd services through the packaged Python interpreter on SELinux hosts.
+
+* Sun Dec 13 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.6.1-2
+- Document HTTPS origin setup behind Cloudflare in both manuals.
+
+* Thu Dec 03 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.6.1-1
+- Clarify Easy Setup prompts and group status output with optional fetch details.
+
 * Tue Dec 01 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.6.0-2
 - License the GeoFilter software under GPL version 3 only.
 

@@ -53,6 +53,11 @@ def difference(left, right):
 def valid_atom(value, cdn, tor, version=4):
     if not isinstance(value, str):
         raise ValueError("source must be an IP, CIDR, country, ASN, CDN, tor or ALL")
+    if version == 5:
+        if re.fullmatch(r"asn:[0-9]+", value):
+            value = "AS" + value[4:]
+        elif re.fullmatch(r"not:[A-Z]{2}", value):
+            value = "!" + value[4:]
     if value == "ALL" or re.fullmatch("!?[A-Z]{2}", value):
         return value
     if version == 5 and value in geofilter_data.AI_FEEDS:
@@ -74,8 +79,35 @@ def valid_atom(value, cdn, tor, version=4):
     try:
         ipaddress.ip_network(value)
     except ValueError as exc:
+        if "/" in value:
+            try:
+                corrected = ipaddress.ip_network(value, strict=False)
+            except ValueError:
+                pass
+            else:
+                raise ValueError(f"host bits set in {value!r}, use {corrected}") from exc
         raise ValueError(f"invalid source {value!r}") from exc
     return value
+
+
+def source_expression(source, version=5):
+    if isinstance(source, str):
+        operator, _, values = source.partition(":")
+        if version == 5 and operator in ("any_of", "all_of"):
+            source = {operator: values.split(",")}
+        else:
+            source = {"any_of": [source]}
+    if not isinstance(source, dict) or len(source) != 1 or not (source.keys() & {"all_of", "any_of"}):
+        raise ValueError("expected a single source or one of any_of/all_of")
+    key, atoms = next(iter(source.items()))
+    if not isinstance(atoms, list) or not atoms:
+        raise ValueError(f"{key} must contain sources")
+    return key, atoms
+
+
+def parse_source(source, cdn, tor, version=5):
+    key, atoms = source_expression(source, version)
+    return {key: [valid_atom(a, cdn, tor, version) for a in atoms]}
 
 
 def parse_rules(rows, cdn, tor, *, version=4):
@@ -97,18 +129,11 @@ def parse_rules(rows, cdn, tor, *, version=4):
             raise ValueError(f"{where}: ports must be ALL or a list of distinct ports (1-65535)")
         if action not in ("block", "bypass"):
             raise ValueError(f"{where}: action must be block or bypass")
-        if isinstance(source, str):
-            source = {"any_of": [source]}
-        if not isinstance(source, dict) or len(source) != 1 or not (source.keys() & {"all_of", "any_of"}):
-            raise ValueError(f"{where}: from requires a single source or one of any_of/all_of")
-        key, atoms = next(iter(source.items()))
-        if not isinstance(atoms, list) or not atoms:
-            raise ValueError(f"{where}: from.{key} must contain sources")
         try:
-            atoms = [valid_atom(a, cdn, tor, version) for a in atoms]
+            source = parse_source(source, cdn, tor, version)
         except ValueError as exc:
             raise ValueError(f"{where}: from: {exc}") from exc
-        result.append({**row, "from": {key: atoms}})
+        result.append({**row, "from": source})
         for transport in ("tcp", "udp") if proto == "ALL" else (proto,):
             selected[transport].update(["ALL"] if ports == "ALL" else ports)
     ports = {k: sorted(p for p in v if p != "ALL") + (["ALL"] if "ALL" in v else [])
@@ -147,10 +172,8 @@ def label(index, rule):
     return f"#{index} from={source} protocol={rule['protocol']} ports={ports} action={rule['action']}"
 
 
-def decision(snapshot, network, protocol, port):
-    family = str(network.version)
-    remaining = [[int(network.network_address), int(network.broadcast_address)]]
-    outcomes = []
+def partition(snapshot, family, remaining, protocol, port):
+    """Only the unmatched intervals reach the next rule."""
     for i, row in enumerate(snapshot["policy"]["rules"], 1):
         if row["protocol"] not in (protocol, "ALL") or (row["ports"] != "ALL" and port not in row["ports"]):
             continue
@@ -159,13 +182,17 @@ def decision(snapshot, network, protocol, port):
             atoms = next(iter(row["from"].values()))
             reasons = [a for a in atoms if intersection(hit, atom_ranges(a, family, snapshot["release"]))]
             verdict = "would block" if row["action"] == "block" and snapshot["audit"] else row["action"]
-            outcomes.append((verdict, f"{label(i, row)}; matched {', '.join(reasons)}"))
+            yield verdict, f"{label(i, row)}; matched {', '.join(reasons)}", hit
             remaining = difference(remaining, hit)
             if not remaining:
                 break
     if remaining:
-        outcomes.append(("pass", "no matching rule"))
-    return outcomes
+        yield "pass", "no matching rule", remaining
+
+
+def decision(snapshot, network, protocol, port):
+    span = [[int(network.network_address), int(network.broadcast_address)]]
+    return [(action, detail) for action, detail, _ in partition(snapshot, str(network.version), span, protocol, port)]
 
 
 def format_decision(snapshot, network, protocol, port):

@@ -364,6 +364,32 @@ def _held_path(folder, key):
     return folder / "held" / (key.replace(":", "-") + ".json")
 
 
+def dataset_sources(policy, folder, *, query=None):
+    include_unused = query is None and policy.get("config_version") != 5
+    atoms = set(query or ())
+    for rule in policy["rules"]:
+        atoms.update(next(iter(rule["from"].values())))
+    countries = {a.lstrip("!") for a in atoms if re.fullmatch("!?[A-Z]{2}", a)}
+    sources = {}
+    if countries:
+        sources["country"] = (Path(policy.get("geoip", {}).get("data_file", folder / "geoip/dbip-country-lite.csv.gz")), countries)
+    asns = {a for a in atoms if re.fullmatch("AS[0-9]+", a)}
+    if "asn" in policy and (asns or include_unused) or (query and asns):
+        sources["asn"] = (Path(policy.get("asn", {}).get("data_file", "/var/lib/geofilter/asn/dbip-asn-lite.csv.gz")), asns)
+    for name, config in policy.get("cdn", {}).items():
+        key = f"cdn:{name}"
+        if key not in URLS:
+            raise ValueError(f"unknown CDN {name}")
+        if key in atoms or include_unused:
+            sources[key] = (Path(config["data_file"]), {key})
+    for key in sorted(atoms & AI_FEEDS.keys()):
+        group, name = key.split(":")
+        sources[key] = (folder / group / f"{name}.json", {key})
+    if policy.get("tor", {}).get("enabled") and ("tor" in atoms or include_unused):
+        sources["tor"] = (Path(policy["tor"].get("data_file", folder / "tor/exit-list.txt")), {"tor"})
+    return sources
+
+
 def collect(policy, folder, month=None, archive=None, refresh=False, readonly=False, *, active_release=None,
             queue_alerts=False):
     folder = Path(folder)
@@ -380,27 +406,7 @@ def collect(policy, folder, month=None, archive=None, refresh=False, readonly=Fa
     month = month or now.strftime("%Y-%m")
     if not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", month):
         raise ValueError("invalid data month")
-    atoms = set()
-    for rule in policy["rules"]:
-        atoms.update(next(iter(rule["from"].values())))
-    countries = {a.lstrip("!") for a in atoms if re.fullmatch("!?[A-Z]{2}", a)}
-    sources = {}
-    if countries:
-        sources["country"] = (Path(policy.get("geoip", {}).get("data_file", folder / "geoip/dbip-country-lite.csv.gz")), countries)
-    asns = {a for a in atoms if re.fullmatch("AS[0-9]+", a)}
-    if "asn" in policy and (asns or not modern):
-        sources["asn"] = (Path(policy["asn"]["data_file"]), asns)
-    for name, config in policy.get("cdn", {}).items():
-        key = f"cdn:{name}"
-        if key not in URLS:
-            raise ValueError(f"unknown CDN {name}")
-        if key in atoms or not modern:
-            sources[key] = (Path(config["data_file"]), {key})
-    for key in sorted(atoms & AI_FEEDS.keys()):
-        group, name = key.split(":")
-        sources[key] = (folder / group / f"{name}.json", {key})
-    if policy.get("tor", {}).get("enabled") and ("tor" in atoms or not modern):
-        sources["tor"] = (Path(policy["tor"].get("data_file", folder / "tor/exit-list.txt")), {"tor"})
+    sources = dataset_sources(policy, folder)
     if archive and "country" not in sources:
         raise ValueError("--archive requires a country condition")
     result = {"month": month, "datasets": {}, "matches": {}}

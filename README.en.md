@@ -29,6 +29,18 @@ Select the connection path, services and allowed countries. Choose audit mode to
 
 For direct web connections, rules can pass supported AI and search crawler IP ranges before the country check. Behind a CDN, the host sees the CDN's address. Configure visitor-country rules at the CDN. See the [example configuration](tools/geofilter.example.toml) and the [command reference](packaging/geofilter.8).
 
+## Simulate inbound traffic before applying changes (v0.7.0)
+
+The `main` branch includes `--simulate`. The v0.6.0-2 packages linked above do not include it. After building and installing v0.7.0 from source, replace the example address with your management IP.
+
+```sh
+sudo geofilter --simulate --from=192.0.2.10 --port=22
+sudo geofilter --simulate --from=asn:10010 --protocol=udp --port=443
+geofilter --simulate --help
+```
+
+Compare the first matching rule in the active policy and the candidate configuration. Use `--config=/path/to/config.toml` to try another file. Simulation makes no connections, downloads no data and leaves the configuration unchanged. ASN queries require verified local data. “Cannot evaluate” means the outcome is unknown.
+
 ## Test the source
 
 The tests use Linux, Python 3.11 or later, and Git.

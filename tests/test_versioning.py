@@ -17,6 +17,15 @@ COMMIT = Path("tools/commit-with-version.py")
 
 
 class VersioningTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "GeoFilter uses Linux fcntl")
+    def test_short_version(self):
+        command = [sys.executable, str(ROOT / SOURCE)]
+        version = subprocess.check_output([*command, "--version"], text=True)
+        self.assertRegex(version, r"^GeoFilter v\d+\.\d+\.\d+\n\Z")
+        for args in (["-v"], ["update", "-v"]):
+            with self.subTest(args=args):
+                self.assertEqual(subprocess.check_output([*command, *args], text=True), version)
+
     def test_versioned_commits_keep_unstaged_changes(self):
         with tempfile.TemporaryDirectory() as name:
             repo = Path(name)

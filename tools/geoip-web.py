@@ -37,7 +37,7 @@ import geofilter_history as history
 import geofilter_policy as ordered_policy
 
 TABLE = "geoip_web"
-VERSION = "v0.6.0"
+VERSION = "v0.7.0"
 CONFIG_VERSION = 5
 LEGACY_CONFIG_VERSION = 1
 FAMILIES = {4: ipaddress.IPv4Address, 6: ipaddress.IPv6Address}
@@ -333,7 +333,7 @@ def update(args, policy, current):
 
 def legacy_main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", action="version", version=f"GeoFilter {VERSION}")
+    parser.add_argument("-v", "--version", action="version", version=f"GeoFilter {VERSION}")
     parser.add_argument("action", choices=("update", "load", "rollback"))
     parser.add_argument("--config", type=Path, default=Path("/etc/geoip-web.json"))
     parser.add_argument("--state-dir", type=Path, default=Path("/var/lib/geoip-web"))
@@ -1290,7 +1290,12 @@ def policy_rows(policy):
         yield index, f"rule {index} ({protocol} / {ports})", targets
 
 
-def status(state):
+def status_section(english, japanese):
+    from geofilter_ui import tr
+    print(f"\n[{tr(english, japanese)}]")
+
+
+def status(state, detail=False):
     objects = owned_table()
     counters = {}
     if objects is None:
@@ -1308,8 +1313,7 @@ def status(state):
     if snapshot:
         policy = snapshot["policy"]
         if policy["config_version"] in (4, 5):
-            current_status(state, snapshot, objects)
-            diagnose_priority()
+            current_status(state, snapshot, objects, detail)
             return
         mode = "audit" if snapshot["audit"] else "enforce"
         marker = " (saved, table absent)" if objects is None else " (provisional)" if pending else ""
@@ -1317,6 +1321,7 @@ def status(state):
         action = "would block" if snapshot["audit"] else "block"
         print(f"mode={mode}{marker}; config={policy['config_version']}; DB-IP={data_version}")
         counter_label = "would block (audit)" if snapshot["audit"] else "blocked"
+        status_section("Rules and counters", "ルールとカウンター")
         print(f"Counters: {counter_label} packets and bytes")
         for index, label, targets in policy_rows(policy):
             if index:
@@ -1339,37 +1344,47 @@ def status(state):
             print(f"Tor exit nodes: {action} on target ports")
         local = "pass" if policy.get("allow_local_networks", False) else "evaluate rules"
         print(f"exception ranges: {sum(map(len, policy['exceptions'].values()))}; local networks: {local}")
+        status_section("Updates", "更新状況")
         print(f"last update: {state['update'] or 'none'}")
-    diagnose_priority()
 
 
-def current_status(state, snapshot, objects):
+def current_status(state, snapshot, objects, detail):
     policy = snapshot["policy"]
     mode, rows = ordered_policy.live_rows(snapshot, objects)
     print(f"mode={mode}; config={policy['config_version']}; generation={snapshot['generation']}" + (" (provisional)" if state["pending"] else ""))
     counts = ordered_policy.counter_values(objects)
+    status_section("Rules in evaluation order", "ルールの評価順")
     for n, row in enumerate(policy["rules"], 1):
         action = "would block" if row["action"] == "block" and snapshot["audit"] else row["action"]
         count = counts.get(f"rule:{n}")
         value = f"{count['packets']} packets, {count['bytes']} bytes" if count else "unavailable"
         print(f"{ordered_policy.label(n, row)} | {action}: {value}")
+    print("default: pass (no matching rule)")
+    status_section("Port counters", "ポート別のカウンター")
     for key, received, denied in rows:
         print(f"{key}: received={received}; {'would block' if snapshot['audit'] else 'blocked'}={denied} packets")
-    print("default: pass (no matching rule)")
     last_fetch = state.get("last_fetch", {})
     datasets = (last_fetch["datasets"] if last_fetch.get("generation") == snapshot["generation"]
                 else snapshot["release"]["datasets"])
-    for name, data in datasets.items():
-        print(f"{name}: last successful fetch={data['fetched_at']}; records={data['counts']}; result={data['last_result']}")
+    status_section("Filter data", "使用データ")
+    print(", ".join(datasets) or "none")
+    status_section("Updates", "更新状況")
     print(f"last update: {state['update'] or 'none'}")
+    for name, data in datasets.items():
+        if detail or data['last_result'].startswith("fallback:"):
+            print(f"{name}: last successful fetch={data['fetched_at']}; records={data['counts']}; result={data['last_result']}")
 
 
 def diagnose_priority():
     chains = json.loads(nft("-j", "list", "chains"))["nftables"]
+    first = True
     for obj in chains:
         chain = obj.get("chain", {})
         if (chain.get("hook") == "input" and chain.get("table") != TABLE
                 and chain.get("family") in {"inet", "ip", "ip6"}):
+            if first:
+                status_section("Other input chains (priority)", "ほかの入力チェーン（優先度）")
+                first = False
             label = "WARNING: equal priority" if chain["prio"] == PRIORITY else "other input chain"
             print(f"{label}: {chain['family']} {chain['table']} {chain['name']} ({chain['prio']})")
 
@@ -1391,7 +1406,7 @@ def network_result(snapshot, network, protocol, port):
     if "rules" in policy:
         details += f"; rule {matching_rule(policy, protocol, port)}"
     if network.subnet_of(LOOPBACK_NETWORKS[network.version]):
-        return f"allow on lo (loopback); {details}"
+        details += "; allow on lo (loopback)"
     condition = block_condition(policy, protocol, port)
     remaining = span
     reasons = []
@@ -1467,6 +1482,10 @@ def print_network_results(title, snapshot, network, protocol, port):
 
 def check_network(args, state):
     network = ipaddress.ip_network(args.check_network, strict=False)
+    if network.overlaps(LOOPBACK_NETWORKS[network.version]):
+        from geofilter_ui import tr
+        print(tr("On lo: pass before individual rules. Below: new inbound on non-lo.",
+                 "lo 経由なら個別ルールの前で通過します。以下は lo 以外からの新規受信です。"))
     if getattr(args, "generation", None):
         snapshot = history.replay(args.state_dir, args.generation, read_config)
         print_network_results(f"Historical policy {args.generation}", snapshot, network, args.protocol, args.port)
@@ -1560,13 +1579,23 @@ def dispatch(args, state):
 
 
 def main():
+    if "--simulate" in sys.argv[1:]:
+        import geofilter_simulate
+        args = geofilter_simulate.arguments(CONFIG, STATE, load_settings)
+        with shared_state_lock(args.state_dir):
+            state = {} if args.generation else load_state(args.state_dir)
+            return geofilter_simulate.run(args, state, read_config, owned_table)
     if Path(sys.argv[0]).name == "geoip-web.py" and sys.argv[1:] and sys.argv[1] in ("update", "load", "rollback"):
         legacy_main()
         return
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", action="version", version=f"GeoFilter {VERSION}")
+    from geofilter_ui import tr
+    parser = argparse.ArgumentParser(description=__doc__, epilog=tr(
+        "--simulate --from=SOURCE  Show which inbound rule matches a source. See --simulate --help for examples.",
+        "--simulate --from=送信元  どの受信ルールに一致するかを調べます。例は --simulate --help。"))
+    parser.add_argument("-v", "--version", action="version", version=f"GeoFilter {VERSION}")
     operations = parser.add_mutually_exclusive_group(required=True)
     operations.add_argument("--status", action="store_true", help="show kernel and saved policy")
+    parser.add_argument("--detail", action="store_true", help="show fetch details and changed IP ranges with --status")
     operations.add_argument("--check-network", metavar="IP_OR_CIDR", help="explain an inbound decision")
     operations.add_argument("--apply", action="store_true", help="validate and apply the configuration")
     operations.add_argument("--update", action="store_true", help="refresh the confirmed policy's datasets")
@@ -1591,6 +1620,8 @@ def main():
     parser.add_argument("--archive", type=Path, help="use a saved DB-IP CSV gzip")
     parser.add_argument("--state-dir", type=Path, default=STATE, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.detail and not args.status:
+        parser.error("--detail requires --status")
     if args.answers and not args.easy_setup:
         parser.error("--answers requires --easy-setup")
     if args.generation and not args.check_network:
@@ -1613,16 +1644,30 @@ def main():
     if args.status:
         with shared_state_lock(args.state_dir):
             state = load_state(args.state_dir)
-            status(state)
+            status(state, args.detail)
             active = state.get("active") or {}
             source = active.get("policy", {}).get("source")
             if source is not None and (not args.config.exists() or config_source(args.config) != source):
-                print("configuration file differs from the confirmed policy")
-            for key, info in geofilter_data.attempts(args.state_dir).items():
-                print(f"{key}: last attempt {json.dumps(info, ensure_ascii=False)}")
-            for key, row in geofilter_data.candidates(args.state_dir).items():
-                print(f"{key}: {row['status']} {row['reason']}; SHA256 {row['sha256']}; approved={row['approved']}")
-                print(f"added={row['added']} removed={row['removed']} largest_added={row['largest_added']}")
+                print("\nconfiguration file differs from the confirmed policy")
+            attempts = geofilter_data.attempts(args.state_dir)
+            if not args.detail:
+                attempts = {key: info for key, info in attempts.items()
+                            if info["last_result"].startswith(("fallback:", "not applied:"))}
+            if attempts:
+                status_section("Last fetch attempts", "直近の取得結果")
+                for key, info in attempts.items():
+                    if args.detail:
+                        print(f"{key}: last attempt {json.dumps(info, ensure_ascii=False)}")
+                    else:
+                        print(f"{key}: {info['last_attempt']} {info['last_result']}; last success={info['fetched_at']}")
+            candidates = geofilter_data.candidates(args.state_dir)
+            if candidates:
+                status_section("Update candidates", "保留・拒否された更新候補")
+                for key, row in candidates.items():
+                    print(f"{key}: {row['status']} {row['reason']}; SHA256 {row['sha256']}; approved={row['approved']}")
+                    if args.detail:
+                        print(f"added={row['added']} removed={row['removed']} largest_added={row['largest_added']}")
+            diagnose_priority()
         return
     if args.live_audit:
         import geofilter_ui
@@ -1727,7 +1772,7 @@ def run_operation(args):
     if pending:
         remaining = pending["deadline"] - time.monotonic()
         import geofilter_ui
-        accepted = geofilter_ui.confirm_ssh(remaining)
+        accepted = geofilter_ui.confirm_ssh(remaining, CONFIRM_SECONDS)
         with (args.state_dir / "lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             state = load_state(args.state_dir)

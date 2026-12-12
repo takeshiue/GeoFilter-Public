@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout
 from io import StringIO
 import ipaddress
+import json
 import os
 from pathlib import Path
 import runpy
@@ -60,3 +61,26 @@ rules = [
             self.assertLess(result.index("#1 from"), result.index("#2 from"))
             self.assertIn(f"tcp/443: received=None; {label}=2 packets", result)
             self.assertIn(f"udp/ALL: received=None; {label}=None packets", result)
+
+    def test_status_separates_rules_counters_and_fetch_details(self):
+        self.snapshot["release"]["datasets"] = {
+            "country": dict(fetched_at="today", counts={"4": 4, "6": 0}, last_result="cached")}
+        folder = self.config.parent
+        attempt = dict(last_attempt="today", last_result="downloaded", fetched_at="today", added=["192.0.2.0/24"])
+        (folder / "feed-attempts.json").write_text(json.dumps({
+            "ai:openai-search": attempt, "country": dict(attempt, last_result="fallback: unavailable")}))
+        candidate = dict(status="held", reason="wide range", sha256="abcd", approved=False,
+                         added=["198.51.100.0/24"], removed=[], largest_added={})
+        (folder / "feed-candidates.json").write_text(json.dumps({"ai:openai-search": candidate}))
+        with patch.dict(os.environ, LC_ALL="C"):
+            summary = self.execute("--status", diagnose_priority=lambda: None)
+            full = self.execute("--status", "--detail", diagnose_priority=lambda: None)
+        for text in (summary, full):
+            self.assertIn("\n\n[Rules in evaluation order]\n#1", text)
+            self.assertIn("\n\n[Port counters]\ntcp/443", text)
+            self.assertIn("\n\n[Filter data]\ncountry", text)
+            self.assertIn("fallback: unavailable", text)
+            self.assertIn("held wide range", text)
+        for field in ("192.0.2.0/24", "198.51.100.0/24", "records=", "last attempt {"):
+            self.assertNotIn(field, summary)
+            self.assertIn(field, full)

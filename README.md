@@ -29,6 +29,18 @@ Easy Setup で直接公開か CDN 経由かを選び、対象サービスと許�
 
 直接公開する Web サーバーでは、対応する AI・検索クローラーの公式 IP を国別判定の前に通せます。CDN 経由の通信ではサーバーから見える接続元が CDN になるため、閲覧者の国別制限は CDN 側で設定します。ルールの順番や対象ポートは [設定例](tools/geofilter.example.toml)、コマンドは[日本語マニュアル](packaging/geofilter.ja.8)で確認できます。
 
+## 適用前に通信を確認する（v0.7.0）
+
+`main` のソースには `--simulate` が入っています。上記の公開パッケージ v0.6.0-2 には含まれていません。v0.7.0 をソースからビルドしてインストールした環境で、送信元を実際の管理元 IP に置き換えて実行してください。
+
+```sh
+sudo geofilter --simulate --from=192.0.2.10 --port=22
+sudo geofilter --simulate --from=asn:10010 --protocol=udp --port=443
+geofilter --simulate --help
+```
+
+適用中の設定と変更案で、最初に一致するルールを比較できます。別の変更案は `--config=/path/to/config.toml` で指定します。照会中に接続やデータ取得、設定変更は行いません。ASN の照会には検証済みのローカルデータが必要です。「判定不能」の場合は通過を確認できていません。
+
 ## ソースから確認する
 
 Linux と Python 3.11 以上で実行できます。テストには Git も使用します。

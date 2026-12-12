@@ -46,12 +46,28 @@ def ssh_connection():
     return None, None
 
 
-def confirm_ssh(seconds):
+def confirm_ssh(seconds, window_seconds):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return False
-    print(tr("Open a NEW SSH login in another terminal. After it succeeds, enter 1 to confirm (2 to cancel)",
-             "別の端末から新規 SSH ログインし、成功後にこの端末で 1 を入力して確定してください（2 で取消）"),
-          f"({max(0, int(seconds))} s): ", end="", flush=True)
+    print()
+    print(tr("Could you log in to this server over a new SSH connection under the new rules?",
+             "新しいルールで、このサーバーにSSHでログインできましたか？"), end="\n\n")
+    print(tr("The new rules are already active provisionally. GeoFilter lets established SSH connections continue. "
+             "Your current session can therefore stay open even if the new rules block your next login.",
+             "新しいルールはすでに仮適用されています。GeoFilter は確立済みのSSH接続をそのまま通すため、"
+             "今の接続はこの変更では切断されません。そのため、今の端末を操作できていても、次にログインできるかはまだ分かりません。"))
+    print(tr("Keep this terminal open. Open another terminal and start a new SSH connection to the same server. "
+             "Return to this terminal and choose the result.",
+             "今の端末を開いたまま、別のターミナルを開き、同じサーバーに新しくSSHでログインしてください。"
+             "その結果をもとに、元の端末で選んでください。"))
+    print()
+    print(tr("1) The new login succeeded. Confirm these rules.\n2) The new login failed or is untested. Restore the previous rules.",
+             "1) 新しくログインできたので、このルールを確定する\n2) ログインできなかった、または未確認なので、元のルールに戻す"))
+    print()
+    print(tr(f"The previous rules are restored automatically unless you confirm within {window_seconds} seconds of provisional application.",
+             f"仮適用の開始から{window_seconds}秒以内に確定しなければ、自動的に元のルールに戻ります。"))
+    left = max(0, int(seconds))
+    print(tr(f"Enter 1 or 2 ({left} s remaining): ", f"1 または 2 を入力（残り{left}秒）: "), end="", flush=True)
     ready = select.select([sys.stdin], [], [], max(0, seconds))[0]
     return bool(ready and sys.stdin.readline().strip().lower() in ("1", "y"))
 
@@ -164,6 +180,7 @@ def mail_address(value):
 class Questions:
     def __init__(self, path):
         self.data = None
+        self.number = 0
         if path is not None:
             limit = 64 * 1024
             try:
@@ -183,13 +200,23 @@ class Questions:
         elif not sys.stdin.isatty() or not sys.stdout.isatty():
             raise ValueError(tr("Use a terminal or specify --answers FILE.", "端末で実行するか --answers FILE を指定してください。"))
 
+    def stage(self, number, title):
+        if self.data is None:
+            print(f"\n[{number}/4] {title}")
+
     def ask(self, key, prompt, default="", check=str, choices=None, *, show_default=True):
         numbers = {str(i): key for i, key in enumerate(choices or (), 1)}
         options = []
         for n, k in numbers.items():
             marker = tr(" (default)", "（既定）") if k == default else ""
-            options.append(f"{n}){choices[k]}{marker}")
-        hint = "  ".join(options) if choices else (f"[{safe(default)}]" if default != "" and show_default else "")
+            options.append(f"{n}) {choices[k]}{marker}")
+        if self.data is None:
+            self.number += 1
+            prompt = f"{tr('Q', '問')}{self.number}  {prompt}"
+            if options:
+                prompt += "\n\n  " + "\n  ".join(options)
+            hint = f" [{safe(default)}]" if not choices and default != "" and show_default else ""
+            prompt += "\n" + tr("Answer", "回答") + hint + ": "
         while True:
             if self.data is not None:
                 if key not in self.data:
@@ -203,7 +230,8 @@ class Questions:
                     value = ""
             else:
                 try:
-                    answer = input(f"{prompt} {hint} ".rstrip() + " ").strip()
+                    print()
+                    answer = input(prompt).strip()
                     value = numbers.get(answer, answer) if answer else str(default)
                 except EOFError as exc:
                     raise ValueError(tr("Input ended; setup cancelled.", "入力が終了したため設定を中止しました。")) from exc
@@ -217,10 +245,11 @@ class Questions:
                     raise ValueError(message) from None
                 print(message)
 
-    def yes(self, key, prompt, default, *, file_default=None):
+    def yes(self, key, prompt, default, *, file_default=None, choices=None):
         if self.data is not None and key not in self.data and file_default is not None:
             return file_default
-        choices = {"yes": tr("yes", "はい"), "no": tr("no", "いいえ")}
+        if choices is None:
+            choices = {"yes": tr("yes", "はい"), "no": tr("no", "いいえ")}
         return self.ask(key, prompt, "yes" if default else "no", choices=choices) == "yes"
 
     def complete(self):
@@ -303,13 +332,10 @@ def route_digest(route, kinds, rows):
 
 
 def source_terms(row):
-    source = row["from"]
-    if isinstance(source, str):
-        return [source]
-    if isinstance(source, dict) and len(source) == 1 and source.keys() & {"all_of", "any_of"}:
-        terms = next(iter(source.values()))
-        if isinstance(terms, list) and terms and all(isinstance(t, str) for t in terms):
-            return terms
+    from geofilter_policy import source_expression
+    _, terms = source_expression(row["from"])
+    if all(isinstance(t, str) for t in terms):
+        return terms
     raise ValueError(tr("Invalid source condition", "送信元の設定が不正です"))
 
 
@@ -322,7 +348,8 @@ def entry(kind, terms, protocol, ports, action, join="any_of"):
 
 
 def trusted_source(row, relays):
-    terms = source_terms(row)
+    from geofilter_policy import source_expression
+    operator, terms = source_expression(row["from"])
     trusted_networks = [ipaddress.ip_network(r) for r in relays if not r.startswith("cdn:")]
     def covered(term):
         if term in relays:
@@ -332,7 +359,7 @@ def trusted_source(row, relays):
         except ValueError:
             return False
         return any(net.version == r.version and net.subnet_of(r) for r in trusted_networks)
-    if isinstance(row["from"], dict) and "all_of" in row["from"]:
+    if operator == "all_of":
         return any(covered(t) for t in terms)
     return all(covered(t) for t in terms)
 
@@ -433,9 +460,9 @@ def select_relays(q, previous):
         default = ",".join(str(options.index(n) + 1) for n in old)
         prompt = tr("Select trusted CDN(s) by number, comma-separated", "利用するCDNを番号で選択（複数はカンマ区切り）")
         labels = {**PROVIDERS, "proxy": tr("Other relay", "その他の中継元")}
-        menu = "  ".join(f"{n}){label}" + (tr(" (default)", "（既定）") if key in old else "")
+        menu = "\n  ".join(f"{n}) {label}" + (tr(" (default)", "（既定）") if key in old else "")
                          for n, (key, label) in enumerate(labels.items(), 1))
-        selected = q.ask("cdn_providers", prompt + " " + menu, default, parse_selection, show_default=False)
+        selected = q.ask("cdn_providers", prompt + "\n\n  " + menu, default, parse_selection, show_default=False)
         if selected == ["proxy"]:
             return q.ask("proxy_sources", tr("Trusted relay IPs/CIDRs", "信頼する中継元 IP/CIDR"),
                          ", ".join(proxy), addresses), []
@@ -463,6 +490,7 @@ def save_candidate(path, original, text, preview, ip, port, decide):
         verdict = preview(staged, ip, port)
         if ip:
             names = {"bypass": tr("pass", "通過"), "pass": tr("pass", "通過"), "block": tr("block", "遮断")}
+            print()
             print(tr("New SSH connection from this source:", "現在の接続元から新規 SSH 接続した場合:"), names.get(verdict, safe(verdict)))
         action = decide()
         if action == "cancel":
@@ -517,17 +545,27 @@ def easy_setup(path, *, parse, preview, apply, counters, send_mail, answers=None
             if TEMPLATE_COUNTRY in source_terms(row) and kind != "web.country":
                 raise ValueError(f"#{n}: " + tr("Select a country in this manually edited rule.",
                                                 "手動ルールで国を指定してください。"))
-        print(tr("SSH source / destination port:", "SSH 接続元 / 宛先ポート:"), f"{ip} / {ssh_port}" if ip else tr("unavailable (console)", "取得不能（コンソール）"))
+        country_hint = tr("Use two-letter codes: JP for Japan, JP,US for Japan and the US.",
+                          "半角の国コードで入力します。日本だけなら JP、日本と米国なら JP,US。")
         if q.data is not None:
             scope = q.ask("scope", "", choices={"web": "Web", "ssh": "SSH", "both": "Web + SSH"})
             route = "ssh" if scope == "ssh" else q.ask("web_path", "", choices={
                 "direct": "direct", "mixed": "mixed", "cdn_only": "cdn_only"})
         else:
+            q.number = 0
+            print(tr("4 steps: Web access → SSH access → Email notifications → Review and apply",
+                     "全4段階　① Webへのアクセス　② SSHでのログイン　③ メール通知　④ 内容確認と適用"))
+            print(tr("6–17 questions up to the review decision. Direct Web only with email off takes 9. "
+                     "If selected, a test email, live audit or SSH login check follows.",
+                     "適用方法を選ぶまでに6～17問です。Webを直接公開し、SSHの変更もメール通知もしない場合は9問です。"
+                     "選択に応じて、その後にテストメール・監査画面・SSHログインの確認があります。"))
+            q.stage(1, tr("Web access (5–9 questions, or 1 if you skip Web)", "Webへのアクセス（5～9問、Webを飛ばす場合は1問）"))
             initial = ({"mixed": "cdn", "cdn_only": "cdn"}.get(saved, saved)
                        or ("direct" if not rows else ""))
-            first = q.ask("connection", tr("Bypass your CDN for Web?", "公開WebへのCDNからの接続をバイパスしますか？"),
+            first = q.ask("connection", tr("Does your website use a CDN such as Cloudflare to deliver pages?",
+                                           "このWebサイトの配信に Cloudflare などの CDN を使っていますか？"),
                           initial, choices={"direct": tr("no", "いいえ"), "cdn": tr("yes", "はい"),
-                                            "ssh": tr("SSH only", "SSHのみ")})
+                                            "ssh": tr("skip Web and go to SSH", "Webの設定を飛ばしてSSHへ")})
             scope = "ssh" if first == "ssh" else "web"
             route = first
         edits = {}
@@ -540,25 +578,50 @@ def easy_setup(path, *, parse, preview, apply, counters, send_mail, answers=None
             old = [(k, r) for k, r in zip(kinds, rows) if k.startswith("web.")]
             previous = next((source_terms(r) for k, r in old if k == "web.relay"), [])
             if route not in ("direct", "ssh"):
-                relay, providers = select_relays(q, previous)
                 if q.data is None:
-                    route = "mixed" if q.yes("direct_too", tr("Also accept direct Web connections?", "直接のWeb接続も受けますか？"), saved == "mixed") else "cdn_only"
-                print(tr("The origin sees the relay IP. Apply viewer countries and crawler permissions at the CDN.",
-                         "オリジンには中継元IPが見えます。閲覧者の国・クローラーの許可はCDN側で設定してください。"))
-            if q.data is None and q.yes("include_ssh", tr("Also configure SSH?", "SSHも設定しますか？"), False):
-                scope = "both"
+                    print(tr("If you choose no, only the CDN or relay addresses you select may reach the Web ports.",
+                             "次の質問で「いいえ」を選ぶと、Web用ポートで許可するのは、後で指定するCDN・中継元からの接続だけです。"))
+                    route = "mixed" if q.yes("direct_too", tr("Should visitors also be able to connect directly to this server?",
+                                                               "CDNを経由せず、このサーバーに直接アクセスする接続も受け付けますか？"), saved == "mixed") else "cdn_only"
+                print(tr("For requests through a CDN, this server sees the CDN's IP address. Set visitor country restrictions at the CDN.",
+                         "CDN経由でサーバーに届くのはCDNのIPアドレスです。閲覧者の国別制限はCDN側で設定します。"))
             country_rules = [r for k, r in old if k == "web.country" and r["from"] != TEMPLATE_COUNTRY]
             if route != "cdn_only":
                 previous_countries = ", ".join(t.lstrip("!") for t in source_terms(country_rules[0])) if country_rules else ""
-                allowed = q.ask("web_countries", tr("Allowed Web countries (comma-separated codes)", "Webで通す国（2文字コード、カンマ区切り）"), previous_countries, countries)
-            http = q.yes("http", tr("Filter HTTP/TCP 80? This can affect HTTP certificate validation.", "HTTP/TCP 80 を制限しますか。証明書の HTTP 認証に影響します。"), any(80 in r["ports"] for _, r in old))
-            h3 = q.yes("http3", tr("Filter HTTP/3 (UDP 443)?", "HTTP/3 (UDP 443) を制限しますか。"), any(r["protocol"] == "udp" for _, r in old))
+                allowed = q.ask("web_countries", tr("Which countries may connect directly to your website?",
+                                                    "どの国からWebサイトへの直接アクセスを許可しますか？") + "\n" + country_hint, previous_countries, countries)
+            if q.data is None:
+                print()
+                print(tr("These rules cover HTTPS (TCP 443). You can include two other types of connection.",
+                         "ここまで選んだ制限は HTTPS（TCP 443）にかかります。ほかに対象にする通信を選んでください。"))
+            http = q.yes("http", tr("Apply the same rules to HTTP (TCP 80)?\nBlocking a certificate authority's HTTP check can prevent issuance or renewal.",
+                                    "HTTP（TCP 80）にも同じ制限をかけますか？\n証明書の認証局からのHTTP確認を遮断すると、証明書の発行・更新に失敗することがあります。"), any(80 in r["ports"] for _, r in old))
+            h3 = q.yes("http3", tr("Apply the same rules to HTTP/3 (UDP 443)?",
+                                   "HTTP/3（UDP 443）にも同じ制限をかけますか？"), any(r["protocol"] == "udp" for _, r in old))
             web_ports = [80, 443] if http else [443]
             services = [("tcp", web_ports)] + ([("udp", [443])] if h3 else [])
             ai = crawler = False
+            if route in ("mixed", "cdn_only"):
+                relay, providers = select_relays(q, previous)
             if route != "cdn_only":
-                ai = q.yes("ai_bypass", tr("Pass AI references?", "AI参照を通しますか？"), saved not in ("direct", "mixed") or "web.ai" in kinds, file_default=True)
-                crawler = q.yes("crawler_bypass", tr("Pass search crawlers?", "検索クローラーを通しますか？"), saved not in ("direct", "mixed") or "web.search" in kinds, file_default=True)
+                access_choices = {
+                    "yes": tr("Also allow access from outside the selected countries", "許可した国以外からのアクセスも許可します"),
+                    "no": tr("Follow country restrictions", "国別の制限に従う"),
+                }
+                ai = q.yes(
+                    "ai_bypass",
+                    tr("Page retrieval by AI services\n\nWhen OpenAI or Google AI services fetch pages from this site for search "
+                       "or at a user's request, allow access from outside the selected countries?",
+                       "AIサービスによるページ取得\n\nOpenAI や Google の AI サービスが、検索や利用者の依頼でこのサイトの"
+                       "ページを取得するとき、許可した国以外からのアクセスも許可しますか？"),
+                    saved not in ("direct", "mixed") or "web.ai" in kinds, file_default=True, choices=access_choices)
+                crawler = q.yes(
+                    "crawler_bypass",
+                    tr("Page crawling by search engines\n\nWhen Google or Bing crawl this site to list its pages in search results, "
+                       "allow access from outside the selected countries?",
+                       "検索エンジンによるページ巡回\n\nGoogle や Bing が、検索結果に掲載するためにこのサイトのページを"
+                       "巡回するとき、許可した国以外からのアクセスも許可しますか？"),
+                    saved not in ("direct", "mixed") or "web.search" in kinds, file_default=True, choices=access_choices)
             edits.update({"web": [], "web.country": []})
             for proto, ports in services:
                 for label, terms in (("relay", relay), ("ai", AI if ai else []), ("search", CRAWLERS if crawler else [])):
@@ -570,15 +633,25 @@ def easy_setup(path, *, parse, preview, apply, counters, send_mail, answers=None
                     edits["web.country"].append(entry("web.country", ["!" + code for code in allowed], proto, ports, "block", "all_of"))
         elif fresh:
             edits.update({"web": [], "web.country": []})
+        q.stage(2, tr("SSH access (3 questions)", "SSHでのログイン（3問）") if scope == "ssh" else
+                tr("SSH access (1 question to keep the current rules, 4 to edit)", "SSHでのログイン（現在のままなら1問、編集するなら4問）"))
+        if (q.data is None and scope == "web" and
+                q.yes("include_ssh", tr("Edit which sources may log in to this server over SSH?\nChoose no to keep the current SSH rules.",
+                                        "このサーバーにSSHでログインできる接続元を指定しますか？\n「いいえ」で現在のSSHルールを維持します。"), False)):
+            scope = "both"
         if scope in ("ssh", "both"):
+            print(tr("Current SSH source / server port:", "現在のSSH接続元 / サーバー側のポート:"), f"{ip} / {ssh_port}" if ip else tr("unavailable (console)", "取得不能（コンソール）"))
             previous = next((source_terms(r) for r in old_ssh if r["action"] == "bypass"), [])
             by_country = bool(previous) and all(re.fullmatch("[A-Z]{2}", t) for t in previous)
-            port = q.ask("ssh_port", tr("SSH destination port", "SSH 宛先ポート"), old_ssh[0]["ports"][0] if old_ssh else (ssh_port or 22), port_number)
-            kind = q.ask("ssh_policy", tr("Allow SSH by", "SSH を通す条件"), "country" if by_country else "network", choices={"network": tr("IP/CIDR", "管理元 IP/CIDR"), "country": tr("country", "国")})
+            port = q.ask("ssh_port", tr("Which TCP port do you use to log in over SSH?",
+                                        "SSHログインに使っているサーバー側のポート番号は？"), old_ssh[0]["ports"][0] if old_ssh else (ssh_port or 22), port_number)
+            kind = q.ask("ssh_policy", tr("How should GeoFilter identify allowed SSH sources?", "SSHログインを許可する接続元をどう指定しますか？"),
+                         "country" if by_country else "network", choices={"network": tr("IP address or network", "IPアドレス・ネットワーク範囲"), "country": tr("country", "国")})
             if kind == "network":
-                allowed = q.ask("ssh_sources", tr("Management IPs/CIDRs", "管理元 IP/CIDR"), ", ".join(previous) if previous and not by_country else ip or "", addresses)
+                allowed = q.ask("ssh_sources", tr("Enter the source IP addresses or networks you log in from, separated by commas (e.g. 192.0.2.10,198.51.100.0/24).",
+                                                  "管理端末から接続するときの送信元IPまたは範囲を入力してください。複数はカンマ区切り（例 192.0.2.10,198.51.100.0/24）。"), ", ".join(previous) if previous and not by_country else ip or "", addresses)
             else:
-                allowed = q.ask("ssh_countries", tr("SSH countries", "SSH を通す国"), ", ".join(previous) if by_country else "", countries)
+                allowed = q.ask("ssh_countries", tr("Which countries may you log in from?", "どの国からのSSHログインを許可しますか？") + "\n" + country_hint, ", ".join(previous) if by_country else "", countries)
             edits["ssh"] = [entry("ssh.allow", allowed, "tcp", [port], "bypass"), entry("ssh.deny", ["ALL"], "tcp", [port], "block")]
         candidate = rewrite_rules(source, rows, kinds, edits)
         for provider in providers:
@@ -613,18 +686,31 @@ def easy_setup(path, *, parse, preview, apply, counters, send_mail, answers=None
         old_mail = raw.get("mail", {})
         if not isinstance(old_mail, dict):
             raise ValueError(tr("Invalid existing mail settings.", "既存のメール設定が不正です。"))
-        if q.yes("mail_enabled", tr("Email daily applied changes and immediate held/rejected alerts?", "適用差分を日次で、保留・拒否を検出時にメールで通知しますか。"), bool(old_mail)):
+        q.stage(3, tr("Email notifications (1 question for no, 3 for yes)", "メール通知（受け取らない場合は1問、受け取る場合は3問）"))
+        if q.data is None:
+            print(tr("On days when the IP lists change, GeoFilter emails a summary. If it holds or rejects an unusual list update, it emails you immediately.",
+                     "国別IPなどのリストが更新され、範囲が変わった日に、変更内容を1通にまとめます。異常な範囲の更新を見つけて反映を止めたときは、すぐに知らせます。"))
+        if q.yes("mail_enabled", tr("Receive email notifications when IP lists such as country ranges are updated?", "国別IPなどのリストが更新された場合、メールで通知を受け取りますか？"), bool(old_mail)):
             fqdn = socket.getfqdn()
             sender = "geofilter@" + fqdn if "." in fqdn else ""
             mail = {"to": q.ask("mail_to", tr("Recipient", "通知先"), old_mail.get("to", ""), mail_address),
                     "from": q.ask("mail_from", tr("Sender", "差出人"), old_mail.get("from", sender), mail_address)}
         if mail != (old_mail or None):
             candidate = update_mail_section(candidate, mail)
-        print(tr("Configuration changes", "設定の差分"))
+        q.stage(4, tr("Review and apply (1 decision)", "内容確認と適用（適用方法を選ぶ1問）"))
+        if scope == "web" and ip:
+            print(tr("Current SSH source / server port:", "現在のSSH接続元 / サーバー側のポート:"), f"{ip} / {ssh_port}")
+        print()
+        print(tr("Configuration changes", "設定の差分") if original is None or source != candidate
+              else tr("No configuration changes", "設定の差分はありません。"))
         for line in difflib.unified_diff((source if original is not None else "").splitlines(), candidate.splitlines(), fromfile="current", tofile="candidate", lineterm=""):
             print(safe(line))
         result = parse(candidate)
+        print()
         print(tr("Evaluation order (first source, transport and port match wins)", "評価順（送信元・プロトコル・ポートのすべてに最初に一致した行で終了）"))
+        if q.data is None:
+            print(tr("Read from the top. A bypass passes the connection on to the host firewall. A block drops it in enforcement mode or counts it in audit mode.",
+                     "上から順に確認してください。bypass に一致すると後段のファイアウォールへ進みます。block に一致すると、遮断モードでは遮断し、監査モードでは件数を記録します。"))
         if "ssh" in edits:
             print(tr("A broad bypass above the SSH restrictions takes precedence. Check their relative positions below.",
                      "SSH 制限より上に広い bypass があれば、そちらが優先されます。以下の順序を確認してください。"))
@@ -653,6 +739,7 @@ def easy_setup(path, *, parse, preview, apply, counters, send_mail, answers=None
             return
         print(tr("Configuration saved:", "設定を保存しました:"), safe(path))
         if mail:
+            print()
             print(tr("Test email sender / recipient:", "テストメール 差出人 / 宛先:"), safe(mail["from"]), "/", safe(mail["to"]))
             if q.data is None:
                 test_mail = q.yes("send_test", tr("Send a test email?", "テストメールを送信しますか。"), False)
@@ -677,5 +764,6 @@ def easy_setup(path, *, parse, preview, apply, counters, send_mail, answers=None
         if next_action == "edit":
             continue
         if next_action == "enforce":
+            print(tr("Live audit: start blocking selected.", "監査画面で「遮断開始」が選択されました。"))
             apply(path, "enforce", ssh_changed)
         return
