@@ -1,7 +1,7 @@
 [Unit]
 Description=Restore the confirmed GeoFilter policy
 After=local-fs.target nftables.service firewalld.service ufw.service
-Wants=network-pre.target
+Wants=network-pre.target geofilter-traffic.timer
 Before=network-pre.target
 
 [Service]

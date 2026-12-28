@@ -20,8 +20,14 @@ geofilter \- filter inbound TCP and UDP by source address
 .RI [ --interface= IFNAME ]
 .RI [ --config= FILE " | " --generation= ID ]
 .br
+.B geofilter --verify-googlebot
+.I IP
+.br
 .B geofilter --approve-candidate
 .I SOURCE SHA256
+.br
+.B geofilter --traffic-history
+.RI [ "--days " N ]
 .SH CONFIGURATION
 Ubuntu and AlmaLinux use /etc/geofilter/config.toml.
 The v0.7.0 package example and Easy Setup use config_version = 5. Existing format 4 configurations still support manual application, data updates and restoration. Carry over any manual rules before using Easy Setup with format 5.
@@ -56,7 +62,9 @@ Filtering SMTP port 25 may interfere with legitimate international mail.
 .B --easy-setup
 shows four steps: Web access, SSH access, email notifications, and review. There are 6 to 17 questions through the review decision. First indicate whether the website uses a CDN, or skip Web to configure SSH only. If using a CDN, decide whether the host also accepts direct connections. For direct access, select the allowed countries before choosing exceptions. CDN-only mode allows the selected relay addresses and blocks remaining Web traffic before local bypasses. Check visitor countries and crawlers at the CDN.
 With direct or mixed access, ai_bypass and crawler_bypass default to true. The AI group matches OAI-SearchBot, ChatGPT-User and Google's user-triggered agents. Google's shared agent ranges cannot uniquely identify Gemini. Search matches Google's common crawlers and Bingbot. HTTP/3 adds UDP 443.
-Review the changes and rule order, then choose audit, enforce or save only.
+Review the changes and rule order, then choose audit, enforce or save only. Save only enables nothing; audit and enforce also enable geofilter-notify.timer.
+Mail is handed to the SMTP service on this host (127.0.0.1:25), which must be running and able to deliver. The recipient only receives notices and gains no administrator rights.
+If you decline the test email, the notice says the address was saved and delivery was not checked.
 The wizard uses Japanese for an effective Japanese locale and English otherwise. Choose the countries separately.
 .B --answers
 accepts a regular TOML file of up to 64 KiB owned by root or the invoking user. Only the owner may have write permission. Symbolic links are rejected. The following saves a direct HTTPS policy without applying it.
@@ -181,7 +189,7 @@ Use --config to select a candidate file. The default is the standard configurati
 Use --generation to examine a retained generation alone.
 It cannot be combined with --config.
 .PP
-ASN and country lookups require verified local data.
+ASN and country lookups require verified local data and never download it. Data that has not been fetched is reported as cannot-evaluate; on a first run fetch it with geofilter --apply --audit (observation only). A candidate that is only saved is shown as not applied.
 An unlisted ASN or an empty intersection gives an empty source set.
 Missing data or a digest mismatch prevents evaluation.
 Results from the other policy remain available if it can be evaluated.
@@ -202,6 +210,13 @@ Display the mode, ordered rules, port counters, active data sources and update w
 Drop counters count actual dropped packets in enforcement mode and would-be drops in audit mode.
 On a fresh installation, "table absent" means that no GeoFilter policy is active.
 For other input chains the number in parentheses is the hook priority. Lower numbers run first.
+.TP
+.B --traffic-history [--days N]
+Show daily receive, block and per-rule packet and byte counts. The default is seven days and retention is 365 days.
+Samples that span midnight are listed separately. Discontinuities are marked as gaps.
+.TP
+.B --verify-googlebot IP
+Check whether a public IP has a common Google crawler PTR name and resolves back to the same address.
 .TP
 .B --check-network
 Show decisions for a source IP or CIDR. Specify a port for the matching rule, its conditions and the reason. The default protocol for a given port is TCP. An unmatched source passes. Output distinguishes the active and candidate policies. Add --generation with the logged generation ID to replay a decision using the retained configuration and data.
@@ -227,6 +242,7 @@ Atomic replacement requires write access to the parent directory to create tempo
 .TP
 .B --approve-candidate SOURCE SHA256
 Inspect the feed, ranges and SHA-256 in --status --detail before approving a held candidate. The next apply or update may use that exact candidate. CDN, AI and search feeds covering all IPv4 or all IPv6 addresses are rejected and cannot be approved. Other feeds in these three groups are held if their combined ranges include IPv4 /1 through /6 or IPv6 /1.
+With configuration version 5, additions or removals greater than 25% of the active address count in either family also require approval.
 .TP
 .B --rollback
 Swap the active and previous confirmed policy and data. A second rollback swaps them back. The editable configuration stays on disk.

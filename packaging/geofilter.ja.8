@@ -20,8 +20,14 @@ geofilter \- Linux ホストに届く TCP・UDP の送信元を照合する
 .RI [ --interface= IFNAME ]
 .RI [ --config= FILE " | " --generation= ID ]
 .br
+.B geofilter --verify-googlebot
+.I IP
+.br
 .B geofilter --approve-candidate
 .I SOURCE SHA256
+.br
+.B geofilter --traffic-history
+.RI [ "--days " N ]
 .SH 設定
 標準設定は /etc/geofilter/config.toml。Ubuntu と AlmaLinux は同じ設定を使う。
 v0.7.0 の配布例と Easy Setup は config_version = 5 を使う。既存の形式4は手動適用・更新・復元できる。形式5で Easy Setup を使うときは手動ルールを引き継ぐ。
@@ -53,7 +59,9 @@ LAN に制限をかける場合は該当の bypass より前に個別ルール�
 .B --easy-setup
 は Web、SSH、メール通知、内容確認と適用の4段階。適用方法を選ぶまでに6～17問ある。冒頭ではサイトに CDN を使っているかを選ぶ。Web を飛ばして SSH だけを設定することもできる。CDN を使う場合は直通も受け付けるかを決める。直接接続を受ける場合は、先に許可国を決めてから例外を選ぶ。CDN 限定は選択した中継元を許可し、残りの Web 接続を遮断する。CDN 経由の閲覧者の国やクローラーは CDN 側で制御する。
 直接・混在時は ai_bypass と crawler_bypass が既定で有効になる。AI は OAI-SearchBot、ChatGPT-User、Google の利用者起点エージェントを対象とする。Google の共有 IP から Gemini だけを特定することはできない。検索は Google の一般クローラーと Bingbot を対象とする。HTTP/3 を選ぶと UDP 443 も判定する。
-差分と評価順を確認し、監査、遮断開始、設定のみ保存から選ぶ。
+差分と評価順を確認し、監査、遮断開始、設定のみ保存から選ぶ。設定のみ保存では何も有効にならず、監査・遮断開始では geofilter-notify.timer も有効になる。
+メール通知はこのホストの SMTP（127.0.0.1:25）に渡すため、この SMTP が起動して配送できる必要がある。通知先は受信専用で、管理権限は与えない。
+テストメールを送らずに保存すると、通知先を保存しただけで送信は未確認と表示する。
 日本語表示は有効なロケールが ja の場合。許可国は設問で指定する。
 .B --answers
 で回答用 TOML を渡せる。64 KiB までの通常ファイルを使い、所有者を root または実行ユーザーに、書き込み権限を所有者だけに設定する。シンボリックリンクは使えない。次は TCP 443 の Web 設定を保存する例。
@@ -170,7 +178,7 @@ IPv6  該当範囲なし
 --generation では指定した保存世代だけを調べる。
 --config との併用はできない。
 .PP
-ASN や国などの照会には検証済みのローカルデータを使う。
+ASN や国などの照会には検証済みのローカルデータを使う。通信はしない。未取得のデータは「判定不能」になり、初回は geofilter --apply --audit（観察のみ）で取得する。保存しただけの変更案は「未適用」と表示される。
 未掲載の ASN や条件の交わりが空なら「該当範囲なし」。
 原本の欠損やハッシュの不一致は「判定不能」。
 判定できる側の結果は残る。
@@ -212,8 +220,16 @@ ReadWritePaths=/srv/geofilter-data
 sudo systemctl daemon-reload を実行し、data_file にこのディレクトリ内のファイルを指定する。
 更新は一時ファイルを作成してから置き換えるため、親ディレクトリ全体への書き込みが必要になる。
 .TP
+.B --traffic-history [--days N]
+日別の受信・遮断・ルール一致のパケット数とバイト数を表示する。既定は7日、保持期間は365日。
+日付をまたぐ観測間隔は日計と分けて表示し、確認できない区間は欠測として扱う。
+.TP
+.B --verify-googlebot IP
+公開 IP が Google の一般クローラー用ホスト名に逆引きされ、正引きで同じ IP が得られることを検査する。
+.TP
 .B --approve-candidate SOURCE SHA256
 保留候補は --status --detail で取得先・範囲・SHA-256 を確認し、採用する場合に指定する。確認した候補と同じ内容を次回の適用・更新で使用できる。CDN・AI・検索の取得先ごとに CIDR の和集合を検査し、IPv4 または IPv6 の全域を覆う候補は拒否し承認も受け付けない。全域未満で IPv4 の /1～/6 または IPv6 の /1 を含む候補は保留する。
+v5 では IPv4・IPv6の追加・削除が対応する適用済みアドレス数の25%を超えた場合も保留する。
 .TP
 .B --rollback
 適用中と直前の確定済み世代を交換する。続けてもう一度実行すると交換前に戻る。ローカルの編集用設定はそのまま保持する。

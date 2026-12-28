@@ -1,0 +1,9 @@
+[Unit]
+Description=Sample GeoFilter traffic counters every five minutes
+After=geofilter.service
+PartOf=geofilter.service
+
+[Timer]
+OnActiveSec=1s
+OnCalendar=*-*-* *:00/5:00
+AccuracySec=1s

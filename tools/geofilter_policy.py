@@ -172,7 +172,7 @@ def label(index, rule):
     return f"#{index} from={source} protocol={rule['protocol']} ports={ports} action={rule['action']}"
 
 
-def partition(snapshot, family, remaining, protocol, port):
+def partition(snapshot, family, remaining, protocol, port, *, display_rule=None):
     """Only the unmatched intervals reach the next rule."""
     for i, row in enumerate(snapshot["policy"]["rules"], 1):
         if row["protocol"] not in (protocol, "ALL") or (row["ports"] != "ALL" and port not in row["ports"]):
@@ -180,9 +180,12 @@ def partition(snapshot, family, remaining, protocol, port):
         hit = intersection(remaining, rule_ranges(row, family, snapshot["release"]))
         if hit:
             atoms = next(iter(row["from"].values()))
-            reasons = [a for a in atoms if intersection(hit, atom_ranges(a, family, snapshot["release"]))]
+            visible = display_rule(row) if display_rule is not None else row
+            visible_atoms = next(iter(visible["from"].values()))
+            reasons = [shown for atom, shown in zip(atoms, visible_atoms)
+                       if intersection(hit, atom_ranges(atom, family, snapshot["release"]))]
             verdict = "would block" if row["action"] == "block" and snapshot["audit"] else row["action"]
-            yield verdict, f"{label(i, row)}; matched {', '.join(reasons)}", hit
+            yield verdict, f"{label(i, visible)}; matched {', '.join(reasons)}", hit
             remaining = difference(remaining, hit)
             if not remaining:
                 break
@@ -190,13 +193,15 @@ def partition(snapshot, family, remaining, protocol, port):
         yield "pass", "no matching rule", remaining
 
 
-def decision(snapshot, network, protocol, port):
+def decision(snapshot, network, protocol, port, *, display_rule=None):
     span = [[int(network.network_address), int(network.broadcast_address)]]
-    return [(action, detail) for action, detail, _ in partition(snapshot, str(network.version), span, protocol, port)]
+    return [(action, detail) for action, detail, _ in
+            partition(snapshot, str(network.version), span, protocol, port, display_rule=display_rule)]
 
 
-def format_decision(snapshot, network, protocol, port):
-    return " | ".join(f"{action} ({detail})" for action, detail in decision(snapshot, network, protocol, port))
+def format_decision(snapshot, network, protocol, port, *, display_rule=None):
+    return " | ".join(f"{action} ({detail})" for action, detail in
+                      decision(snapshot, network, protocol, port, display_rule=display_rule))
 
 
 def counter_rows(policy):

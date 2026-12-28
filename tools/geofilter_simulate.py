@@ -93,6 +93,29 @@ def relevant_rules(args, cfg):
             yield row
 
 
+class NoLocalData(ValueError):
+    """The dataset has never been fetched; --simulate does not download anything."""
+
+
+def require_signer(key, record, cfg, alternate=None):
+    """A candidate that requires signed country data must not be judged with data its signer did not verify.
+
+    Like collect(), config version 4 trusts the cache record; `alternate` carries it, and it counts only
+    for the very same data (same SHA-256), never as a fallback to a different copy."""
+    if key != "country":
+        return
+    try:
+        signer = data.configured_signer(cfg)
+    except ValueError:
+        raise ValueError(f"{key}: " + tr("signature public key unavailable", "署名用の公開鍵を読めません")) from None
+    if signer is None:
+        return
+    if not any(item and item.get("signer_sha256") == signer and item.get("sha256") == record.get("sha256")
+               for item in (record, alternate)):
+        raise ValueError(f"{key}: " + tr("data was not verified by the configured signer",
+                                         "設定された署名者で検証されたデータではありません"))
+
+
 def resolve(args, snapshot, baseline, decoded):
     """A chosen generation must never fall back to a different copy on corruption."""
     cfg = snapshot["policy"]
@@ -115,7 +138,7 @@ def resolve(args, snapshot, baseline, decoded):
         elif candidate:
             record = data._record(folder, "data-cache.json").get(key)
             if not record or record["path"] != str(path):
-                raise ValueError(f"{key}: " + tr("no verified local data", "検証済みのローカルデータがありません"))
+                raise NoLocalData(f"{key}: " + tr("no verified local data", "検証済みのローカルデータがありません"))
             data.check_path(path)
             origin = tr("verified cache", "検証済みキャッシュ") + " " + str(path)
             digest = record["sha256"]
@@ -124,6 +147,9 @@ def resolve(args, snapshot, baseline, decoded):
                 raise ValueError(f"{key}: dataset digest mismatch")
         else:
             raise ValueError(f"{key}: " + tr("missing generation data", "指定世代にデータがありません"))
+        if candidate:
+            cached = data._record(folder, "data-cache.json").get(key) if cfg["config_version"] == 4 else None
+            require_signer(key, record, cfg, cached)
         cache_key = key, digest, frozenset(wanted), cfg["config_version"]
         if cache_key not in decoded:
             decoded[cache_key] = data.decode(key, raw, wanted, legacy=cfg["config_version"] == 4)[1]
@@ -181,24 +207,29 @@ def run(args, state, read_config, owned_table):
         selected.append((tr("Candidate", "変更案"), None))
     print(safe(args.source), tr("New inbound", "新規受信"), args.interface or tr("non-lo", "lo以外"))
     decoded, sides = {}, []
-    failed = False
+    failed = needs_data = False
     for name, snapshot in selected:
         try:
             if args.generation:
                 snapshot = history.replay(args.state_dir, args.generation, read_config)
-            if snapshot is None:
+            unapplied = snapshot is None
+            if unapplied:
                 snapshot = dict(policy=read_config(args.config, require_current=True), audit=False)
             else:
                 if not args.generation and owned_table() is None:
                     name = tr("Saved (currently stopped)", "保存済み・現在停止中")
                 if snapshot.get("generation"):
                     name += " " + snapshot["generation"]
-            name += tr(" (audit)", "（監査）") if snapshot["audit"] else tr(" (enforce)", "（強制）")
+            if unapplied:  # A saved file is not live: do not let "(enforce)" read as already enforced.
+                name += tr(" (saved file, not applied; evaluated as enforce)", "（保存済みファイル・未適用。強制として評価）")
+            else:
+                name += tr(" (audit)", "（監査）") if snapshot["audit"] else tr(" (enforce)", "（強制）")
             resolved, sources = resolve(args, snapshot, active, decoded)
             sides.append((name, resolved, sources))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError, csv.Error, RecursionError,
                 zlib.error, subprocess.CalledProcessError) as error:
             failed = True
+            needs_data = needs_data or isinstance(error, NoLocalData)
             sides.append((name, None, safe(error)))
     ports = []
     for proto in (args.protocol,) if args.protocol else ("tcp", "udp"):
@@ -211,5 +242,8 @@ def run(args, state, read_config, owned_table):
             print("  " + tr("Cannot evaluate", "判定不能") + "  " + info)
         else:
             show(args, snapshot, info, ports)
+    if needs_data:
+        print(tr("--simulate never downloads data. Fetch it first with: geofilter --apply --audit (observation only, nothing is blocked).",
+                 "--simulate は通信しません。先に geofilter --apply --audit（観察のみ・遮断なし）でデータを取得してください。"))
     if failed:
         raise SystemExit(1)

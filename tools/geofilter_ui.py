@@ -184,19 +184,34 @@ class Questions:
         if path is not None:
             limit = 64 * 1024
             try:
-                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                try:
+                    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                except OSError as exc:
+                    raise ValueError(tr("Cannot open the answers file (a symbolic link is not accepted): ",
+                                        "回答ファイルを開けません（シンボリックリンクは使えません）: ") + exc.strerror) from exc
                 with os.fdopen(fd, "rb") as stream:
                     info = os.fstat(stream.fileno())
-                    if (not stat.S_ISREG(info.st_mode) or info.st_uid not in {0, os.geteuid()}
-                            or info.st_mode & 0o022 or info.st_size > limit):
-                        raise ValueError
+                    if not stat.S_ISREG(info.st_mode):
+                        raise ValueError(tr("The answers file must be a regular file.", "回答ファイルは通常のファイルにしてください。"))
+                    if info.st_uid not in {0, os.geteuid()}:
+                        # With sudo the executing user is root, so a file made by the login user is rejected.
+                        raise ValueError(tr(
+                            f"The answers file is owned by uid {info.st_uid}, but it must be owned by the executing user (root under sudo). "
+                            "Copy it with: sudo install -m 0600 -o root -g root ANSWERS /run/geofilter-answers.toml",
+                            f"回答ファイルの所有者（uid {info.st_uid}）が実行ユーザーと異なります。sudo で実行する場合は root 所有が必要です。"
+                            "次のように配置してください: sudo install -m 0600 -o root -g root 回答ファイル /run/geofilter-answers.toml"))
+                    if info.st_mode & 0o022:
+                        raise ValueError(tr("The answers file must not be writable by group or others (chmod 600).",
+                                            "回答ファイルはグループ・他ユーザーが書き込めない権限にしてください（chmod 600）。"))
                     source = stream.read(limit + 1)
                     if len(source) > limit:
-                        raise ValueError
-                    self.data = tomllib.loads(source.decode("utf-8"))
-            except (OSError, ValueError) as exc:
-                raise ValueError(tr("Invalid answers file. Use a regular TOML file up to 64 KiB owned by the executing user or root, without group/other write access or symlinks.",
-                                    "回答は実行ユーザーまたは root 所有の通常の TOML ファイル（64 KiB 以下、グループ・他ユーザー書込不可、シンボリックリンク不可）で指定してください。")) from exc
+                        raise ValueError(tr("The answers file must be 64 KiB or smaller.", "回答ファイルは 64 KiB 以下にしてください。"))
+                    try:
+                        self.data = tomllib.loads(source.decode("utf-8"))
+                    except ValueError as exc:  # tomllib.TOMLDecodeError and UnicodeDecodeError are both ValueErrors
+                        raise ValueError(tr("The answers file is not valid UTF-8 TOML: ", "回答ファイルが UTF-8 の TOML として読めません: ") + str(exc)) from exc
+            except OSError as exc:
+                raise ValueError(tr("Cannot read the answers file: ", "回答ファイルを読めません: ") + exc.strerror) from exc
         elif not sys.stdin.isatty() or not sys.stdout.isatty():
             raise ValueError(tr("Use a terminal or specify --answers FILE.", "端末で実行するか --answers FILE を指定してください。"))
 
@@ -480,7 +495,7 @@ def read_existing(path):
         return stream.read()
 
 
-def save_candidate(path, original, text, preview, ip, port, decide):
+def save_candidate(path, original, text, preview, ip, port, decide, *, before_replace=None):
     path.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=".geofilter-", suffix=".toml")
     staged = Path(name)
@@ -508,6 +523,8 @@ def save_candidate(path, original, text, preview, ip, port, decide):
                 staged.chmod(0o640)
             with staged.open("rb") as file:
                 os.fsync(file.fileno())
+            if before_replace is not None:
+                before_replace()
             os.replace(staged, path)
             os.fsync(folder)
         finally:
@@ -691,6 +708,9 @@ def easy_setup(path, *, parse, preview, apply, counters, send_mail, answers=None
             print(tr("On days when the IP lists change, GeoFilter emails a summary. If it holds or rejects an unusual list update, it emails you immediately.",
                      "国別IPなどのリストが更新され、範囲が変わった日に、変更内容を1通にまとめます。異常な範囲の更新を見つけて反映を止めたときは、すぐに知らせます。"))
         if q.yes("mail_enabled", tr("Receive email notifications when IP lists such as country ranges are updated?", "国別IPなどのリストが更新された場合、メールで通知を受け取りますか？"), bool(old_mail)):
+            if q.data is None:
+                print(tr("Mail is handed to the SMTP service on this host (127.0.0.1:25), so that service must be running and able to deliver. The recipient only receives notices; it grants no administrator rights.",
+                         "メールはこのホストの SMTP（127.0.0.1:25）に渡します。このサービスが起動して配送できる必要があります。通知先は通知を受け取るだけで、管理権限は付与しません。"))
             fqdn = socket.getfqdn()
             sender = "geofilter@" + fqdn if "." in fqdn else ""
             mail = {"to": q.ask("mail_to", tr("Recipient", "通知先"), old_mail.get("to", ""), mail_address),
@@ -723,6 +743,9 @@ def easy_setup(path, *, parse, preview, apply, counters, send_mail, answers=None
         test_mail = False
         def decide():
             nonlocal scripted_audit, test_mail
+            if q.data is None and mail:
+                print(tr("Choosing audit or enforce also enables geofilter-notify.timer (daily summary email); it needs the SMTP service on 127.0.0.1:25. 'Save only' enables nothing.",
+                         "監査または遮断を選ぶと geofilter-notify.timer（日次の要約メール）も有効になります。127.0.0.1:25 の SMTP が必要です。「保存のみ」では何も有効にしません。"))
             action = q.ask("action", tr("Choose how to proceed", "適用方法"), "audit", choices={"audit": tr("observe without blocking", "遮断せず観察"), "enforce": tr("start blocking", "遮断開始"), "save": tr("save only", "保存のみ"), "cancel": tr("cancel", "取消")})
             if q.data is not None:
                 if action == "audit":
@@ -749,6 +772,9 @@ def easy_setup(path, *, parse, preview, apply, counters, send_mail, answers=None
                 except OSError as exc:
                     raise ValueError(tr("Local SMTP delivery failed. Check the listener on 127.0.0.1:25.", "ローカル SMTP に送信できません。127.0.0.1:25 の待ち受けを確認してください。")) from exc
                 print(tr("Accepted by SMTP. Check the inbox, then the delivery queue and mail log.", "SMTP が受け付けました。受信箱、未着なら配送キューとメールログを確認してください。"))
+            else:
+                print(tr("Notification address saved. Delivery has not been checked (no test email was sent).",
+                         "通知先を保存しました。送信は確認していません（テストメールは未送信）。"))
         if action == "save":
             return
         if apply(path, action, ssh_changed) is False or action == "enforce":

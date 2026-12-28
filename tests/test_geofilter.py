@@ -224,7 +224,7 @@ exceptions = ["192.0.2.7"]
         new = dict(old, release=self.release("2026-11"))
         state = dict(active=old, previous=None, pending=None, update=None)
         calls = []
-        with patch.dict(self.app, owned_table=lambda: [{}], replace_rules=calls.append):
+        with patch.dict(self.app, owned_table=lambda: [{}], replace_rules=lambda snapshot, **_: calls.append(snapshot)):
             with patch.dict(self.app, save_state=lambda *_: self.fail_disk()):
                 with self.assertRaises(OSError):
                     self.app["install"](None, state, new)

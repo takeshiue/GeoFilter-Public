@@ -33,11 +33,13 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import geofilter_data
+import geofilter_dbip
+import geofilter_traffic
 import geofilter_history as history
 import geofilter_policy as ordered_policy
 
 TABLE = "geoip_web"
-VERSION = "v0.7.0"
+VERSION = "v0.8.0"
 CONFIG_VERSION = 5
 LEGACY_CONFIG_VERSION = 1
 FAMILIES = {4: ipaddress.IPv4Address, 6: ipaddress.IPv6Address}
@@ -155,11 +157,13 @@ def parse_archive(raw, month):
 def fetch_archive(month):
     url = f"https://download.db-ip.com/free/dbip-country-lite-{month}.csv.gz"
     try:
-        return download(url, MAX_ARCHIVE)
+        raw = download(url, MAX_ARCHIVE)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             raise FileNotFoundError(f"DB-IP release {month} is not published") from exc
         raise
+    geofilter_dbip.verify_official(raw, month)
+    return raw
 
 
 def asn_events(raw, side, minimum_rows):
@@ -630,7 +634,14 @@ def current_policy(config, source):
     cdn = {name: config_section(registered, name, {"data_file": f"/var/lib/geofilter/cdn/{name}.json"})
            for name in registered}
     rows, ports = ordered_policy.parse_rules(config.get("rules"), cdn, tor["enabled"], version=config["config_version"])
-    geoip = config_section(config, "geoip", {"data_file": "/var/lib/geofilter/geoip/dbip-country-lite.csv.gz"})
+    geoip = config_section(config, "geoip", {"data_file": "/var/lib/geofilter/geoip/dbip-country-lite.csv.gz",
+                                           "signed_updates_dir": "", "signature_public_key": ""})
+    signed_dir, public_key = geoip["signed_updates_dir"], geoip["signature_public_key"]
+    configured = config.get("geoip", {}).keys() & {"signed_updates_dir", "signature_public_key"}
+    if configured and not all(value and Path(value).is_absolute() for value in (signed_dir, public_key)):
+        raise ValueError("[geoip] requires absolute signed_updates_dir and signature_public_key together")
+    if not configured:
+        del geoip["signed_updates_dir"], geoip["signature_public_key"]
     settings = {"geoip": geoip, "cdn": cdn, "tor": tor}
     atoms = {atom for row in rows for atom in next(iter(row["from"].values()))}
     if "asn" in config or any(re.fullmatch(r"AS\d+", atom) for atom in atoms):
@@ -855,10 +866,28 @@ def rules(snapshot, replace):
     return "\n".join(lines)
 
 
-def replace_rules(snapshot, *, ignore_foreign=False):
-    batch = rules(snapshot, owned_table(ignore_foreign=ignore_foreign) is not None)
+def record_traffic(folder, snapshot, objects, *, fresh=False, started=None):
+    try:
+        geofilter_traffic.observe(folder, snapshot, objects, fresh=fresh, started=started)
+    except Exception as error:  # History is advisory: a damaged file must never stop a firewall update.
+        print(f"traffic history checkpoint failed: {error}", file=sys.stderr)
+
+
+def replace_rules(snapshot, *, ignore_foreign=False, folder=None, previous=None):
+    objects = owned_table(ignore_foreign=ignore_foreign)
+    batch = rules(snapshot, objects is not None)
     if batch:
+        if folder is not None:
+            record_traffic(folder, previous, objects)
+        started = datetime.now().astimezone()
         apply_nft(batch)
+        if folder is not None:
+            try:
+                new_objects = owned_table() if snapshot is not None else None
+            except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+                print(f"traffic history could not read rebuilt table: {error}", file=sys.stderr)
+            else:
+                record_traffic(folder, snapshot, new_objects, fresh=True, started=started)
 
 
 def apply_nft(batch):
@@ -983,13 +1012,18 @@ def install(folder, state, snapshot, update_result=None, *, sync_timer=False, se
         raise ValueError("the GeoFilter table disappeared during update")
     if old_live and old is None:
         raise ValueError("GeoFilter table exists but no confirmed state is available")
-    replace = replace_country_sets if sets_only else replace_rules
-    replace(snapshot)
+    if sets_only:
+        replace_country_sets(snapshot)
+    else:
+        replace_rules(snapshot, folder=folder, previous=old if old_live else None)
     try:
         confirm_state(folder, state, snapshot, update_result, sync_timer=sync_timer, changes=changes)
     except Exception:
         try:
-            replace(old if old_live else None)
+            if sets_only:
+                replace_country_sets(old)
+            else:
+                replace_rules(old if old_live else None, folder=folder, previous=snapshot)
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             print(f"could not restore the previous GeoFilter rules: {error}", file=sys.stderr)
         raise
@@ -1070,7 +1104,7 @@ def confirm(prompt, timeout=None):
     return sys.stdin.readline().strip().lower() == "y"
 
 
-def apply_candidate(args, state, snapshot, provisional, changes):
+def apply_candidate(args, state, snapshot, provisional, changes, *, bridge_confirmation=None):
     if not provisional:
         install(args.state_dir, state, snapshot, sync_timer=args.state_dir == STATE, changes=changes)
         print(f"applied {snapshot['release']['month']}")
@@ -1087,12 +1121,17 @@ def apply_candidate(args, state, snapshot, provisional, changes):
                     "--property=Restart=on-failure", "--property=RestartSec=5s",
                     "/usr/bin/geofilter", "--expire", token], check=True)
     pending = dict(token=token, deadline=deadline, snapshot=snapshot, old_live=live, changes=changes)
+    if bridge_confirmation is not None:
+        pending["bridge_confirmation"] = bridge_confirmation
     save_state(args.state_dir, dict(state, pending=pending))
+    installed = False
     try:
-        replace_rules(snapshot)
+        replace_rules(snapshot, folder=args.state_dir, previous=state["active"] if live else None)
+        installed = True
         save_state(args.state_dir, history.transition(dict(state, pending=pending), snapshot, "provisional"))
     except (OSError, ValueError, subprocess.CalledProcessError):
-        replace_rules(state["active"] if live else None)
+        old = state["active"] if live else None
+        replace_rules(old, folder=args.state_dir, previous=snapshot if installed else old)
         save_state(args.state_dir, state)
         stop_expiry(token)
         raise
@@ -1101,7 +1140,7 @@ def apply_candidate(args, state, snapshot, provisional, changes):
 
 def restore_pending(folder, state):
     pending = state["pending"]
-    replace_rules(state["active"] if pending["old_live"] else None)
+    replace_rules(state["active"] if pending["old_live"] else None, folder=folder, previous=pending["snapshot"])
     restored = state["active"] if pending["old_live"] else None
     save_state(folder, history.transition(dict(state, pending=None), restored, "restored"))
     geofilter_data.reset_candidates(folder)
@@ -1203,11 +1242,18 @@ def prune(folder):
         print(f"history cleanup deferred: {exc}", file=sys.stderr)
 
 
-def collect_current(args, state, policy, *, refresh=False, readonly=False):
+def collect_current(args, state, policy, *, refresh=False, readonly=False, notify=True):
     folder = args.state_dir
     active = state.get("active") or {}
     baseline = active.get("release", {})
-    mail = active.get("policy", policy).get("mail") if policy["config_version"] == 5 else None
+    cloudfront = baseline.get("datasets", {}).get("cdn:cloudfront")
+    last_fetch = state.get("last_fetch") or {}
+    observed = last_fetch.get("datasets", {}).get("cdn:cloudfront", {}).get("publisher_version")
+    if (cloudfront and last_fetch.get("generation") == active.get("generation")
+            and observed is not None and observed > cloudfront.get("publisher_version", -1)):
+        cloudfront = dict(cloudfront, publisher_version=observed)
+        baseline = dict(baseline, datasets=baseline["datasets"] | {"cdn:cloudfront": cloudfront})
+    mail = active.get("policy", policy).get("mail") if notify and policy["config_version"] == 5 else None
     try:
         return geofilter_data.collect(policy, folder, args.month, args.archive, refresh=refresh,
                                       readonly=readonly, active_release=baseline, queue_alerts=bool(mail) and not readonly)
@@ -1223,7 +1269,8 @@ def notify_candidates(folder, mail):
     lines = []
     for row in outstanding:
         prior = "retaining applied data" if row["had_applied_data"] else "no applied data"
-        lines.append(f"{row['source']}: {row['status']} ({row['reason']}); {prior}; SHA256 {row['sha256']}")
+        source = f"{row['source']} {row['version']}" if "version" in row else row["source"]
+        lines.append(f"{source}: {row['status']} ({row['reason']}); {prior}; SHA256 {row['sha256']}")
         lines.append(f"largest added range: {row['largest_added']}")
     try:
         send_update_mail(mail, "GeoFilter dataset requires attention", "\n".join(lines))
@@ -1299,7 +1346,10 @@ def status(state, detail=False):
     objects = owned_table()
     counters = {}
     if objects is None:
+        from geofilter_ui import tr
         print(f"inet {TABLE}: table absent")
+        print(tr("Not applied: nothing is filtered yet. A saved configuration stays inactive until you run geofilter --apply --audit (observe only) or geofilter --apply.",
+                 "未適用: まだ何も制限していません。保存した設定は geofilter --apply --audit（観察のみ）または geofilter --apply を実行するまで有効になりません。"))
     else:
         print(f"inet {TABLE}: input / inbound -> {POLICY_CHAIN}, priority {PRIORITY}")
         for obj in objects:
@@ -1389,9 +1439,9 @@ def diagnose_priority():
             print(f"{label}: {chain['family']} {chain['table']} {chain['name']} ({chain['prio']})")
 
 
-def network_result(snapshot, network, protocol, port):
+def network_result(snapshot, network, protocol, port, *, display_rule=None):
     if snapshot["policy"]["config_version"] in (4, 5):
-        return ordered_policy.format_decision(snapshot, network, protocol, port)
+        return ordered_policy.format_decision(snapshot, network, protocol, port, display_rule=display_rule)
     policy, release = snapshot["policy"], snapshot["release"]
     version = str(network.version)
     span = [(int(network.network_address), int(network.broadcast_address))]
@@ -1516,8 +1566,58 @@ def check_network(args, state):
     print_network_results("Candidate", candidate, network, args.protocol, args.port)
 
 
+def export_bridge(args, state):
+    import geofilter_bridge_export as export
+
+    snapshot = state["pending"]["snapshot"] if state["pending"] else state["active"]
+    objects = owned_table()
+    table_present = objects is not None
+    if snapshot and snapshot["policy"]["config_version"] in (4, 5) and table_present:
+        live = dict(status="provisional" if state["pending"] else "active",
+                    mode="audit" if snapshot["audit"] else "enforce",
+                    generation=snapshot["generation"], **export.summarize(snapshot["policy"]))
+    else:
+        live = {"status": "inactive"}
+    saved_policy = None
+    try:
+        saved_policy = read_config(args.config, require_current=True)
+        saved = dict(status="saved", **export.summarize(saved_policy))
+    except FileNotFoundError:
+        saved = {"status": "missing"}
+    except ValueError:
+        saved = {"status": "invalid"}
+    report = export.payload(args.node_id, geofilter_traffic.read(args.state_dir), live, saved)
+    manifest_version = None
+    if live.get("generation") and re.fullmatch(r"[a-f0-9]{20}", live["generation"]):
+        try:
+            manifest = args.state_dir / "generations" / live["generation"] / "manifest.json"
+            manifest_version = json.loads(manifest.read_text())["version"]
+        except (OSError, ValueError, KeyError):
+            pass
+    report["operations"] = export.operations(
+        VERSION, state, snapshot, live, saved, table_present, manifest_version=manifest_version,
+        fetch_attempts=geofilter_data.attempts(args.state_dir),
+        traffic=report["days"].get(datetime.now().astimezone().date().isoformat()),
+        configuration_drift=(snapshot["policy"] != saved_policy if "generation" in live and saved_policy else None),
+    )
+    if "generation" in live and geofilter_traffic.metric_rows(snapshot, objects)[2]:
+        report["operations"]["diagnostics"].append("kernel_counter_layout_incomplete")
+    if getattr(args, "include_firewall", False):
+        ruleset = json.loads(nft("-j", "-t", "list", "ruleset"))["nftables"]
+        if len(json.dumps(ruleset, ensure_ascii=True).encode("ascii")) > 1024 * 1024:
+            raise ValueError("firewall export exceeds 1 MiB")
+        report["firewall"] = ruleset
+    export.publish(args.bridge_export, args.export_group, report)
+
+
 def dispatch(args, state):
     folder, old = args.state_dir, state["active"]
+    if getattr(args, "bridge_export", None):
+        return export_bridge(args, state)
+    if getattr(args, "collect_traffic", False):
+        snapshot = state["pending"]["snapshot"] if state["pending"] else old
+        geofilter_traffic.observe(folder, snapshot, owned_table() if snapshot else None)
+        return None
     if getattr(args, "notify_daily", False):
         return history.deliver(folder, state, send_update_mail, save_state)
     if args.expire:
@@ -1526,7 +1626,8 @@ def dispatch(args, state):
         return None
     if args.restore or args.shutdown:
         snapshot = old if args.restore else None
-        replace_rules(snapshot, ignore_foreign=snapshot is None)
+        live = state["pending"]["snapshot"] if state["pending"] else old
+        replace_rules(snapshot, ignore_foreign=snapshot is None, folder=folder, previous=live)
         save_state(folder, history.transition(dict(state, pending=None), snapshot, "restored" if args.restore else "stopped"))
         if state["pending"]:
             geofilter_data.reset_candidates(folder)
@@ -1578,6 +1679,29 @@ def dispatch(args, state):
     return None
 
 
+def bridge_control(args):
+    import socket
+    import geofilter_control as control
+    import geofilter_operations as operations
+
+    if not args.node_id or not control.IDENTIFIER.fullmatch(args.node_id):
+        raise ValueError("provide the node ID for bridge control")
+
+    def execute(request):
+        if args.bridge_capture:
+            return operations.capture_request(args, request)
+        if isinstance(request, dict) and "parameters" in request:
+            return operations.dispatch(args, request, globals())
+        with (args.state_dir / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = load_state(args.state_dir)
+            control.recover(args.state_dir, state, globals())
+            return control.change(args, request, state, globals())
+
+    with socket.socket(fileno=os.dup(0)) as channel:
+        control.respond(channel, args.bridge_peer_uid, execute)
+
+
 def main():
     if "--simulate" in sys.argv[1:]:
         import geofilter_simulate
@@ -1597,6 +1721,7 @@ def main():
     operations.add_argument("--status", action="store_true", help="show kernel and saved policy")
     parser.add_argument("--detail", action="store_true", help="show fetch details and changed IP ranges with --status")
     operations.add_argument("--check-network", metavar="IP_OR_CIDR", help="explain an inbound decision")
+    operations.add_argument("--verify-googlebot", metavar="IP", help="verify a common Google crawler by reverse and forward DNS")
     operations.add_argument("--apply", action="store_true", help="validate and apply the configuration")
     operations.add_argument("--update", action="store_true", help="refresh the confirmed policy's datasets")
     operations.add_argument("--rollback", action="store_true", help="restore the previous confirmed policy")
@@ -1605,11 +1730,28 @@ def main():
     operations.add_argument("--expire", help=argparse.SUPPRESS)
     operations.add_argument("--easy-setup", action="store_true", help="configure services interactively")
     operations.add_argument("--live-audit", action="store_true", help="watch the current packet counters")
+    operations.add_argument("--traffic-history", action="store_true", help="show the saved daily traffic counts")
+    operations.add_argument("--collect-traffic", action="store_true", help="save a sample of the current packet counters")
     operations.add_argument("--approve-candidate", nargs=2, metavar=("SOURCE", "SHA256"),
                             help="approve one held source candidate for the next apply/update")
+    operations.add_argument("--bridge-control", action="store_true", help=argparse.SUPPRESS)
+    operations.add_argument("--bridge-capture", action="store_true", help=argparse.SUPPRESS)
+    operations.add_argument("--bridge-recover", action="store_true", help=argparse.SUPPRESS)
+    operations.add_argument("--bridge-review", metavar="DIGEST",
+                            help="show the local preview of a geofilterd configuration operation")
+    operations.add_argument("--bridge-approve", nargs=2, metavar=("ACTION", "DIGEST"),
+                            help="approve one geofilterd configuration operation locally")
+    parser.add_argument("--bridge-peer-uid", type=int, help=argparse.SUPPRESS)
+    operations.add_argument("--bridge-export", type=Path, metavar="FILE",
+                            help="write a sanitized report for the optional MCP Bridge")
+    parser.add_argument("--node-id", help="explicit ID for --bridge-export")
+    parser.add_argument("--export-group", type=int, metavar="GID", help="read group for --bridge-export")
+    parser.add_argument("--include-firewall", action="store_true",
+                        help="include all nftables rules in the protected Bridge export")
     operations.add_argument("--notify-daily", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--answers", type=Path, help="answers file for --easy-setup")
     parser.add_argument("--generation", help="replay --check-network for a retained generation")
+    parser.add_argument("--days", type=int, help="number of days to show with --traffic-history (default 7)")
     parser.add_argument("--port", type=int, help="destination port for --check-network (omit to list rules)")
     parser.add_argument("--protocol", choices=PROTOCOLS, help="transport to check (with --port, defaults to tcp)")
     parser.add_argument("--audit", action="store_true", help="count candidates without dropping packets")
@@ -1622,10 +1764,22 @@ def main():
     args = parser.parse_args()
     if args.detail and not args.status:
         parser.error("--detail requires --status")
+    if args.include_firewall and args.bridge_export is None:
+        parser.error("--include-firewall requires --bridge-export")
+    if args.bridge_export is not None:
+        if not args.bridge_export.is_absolute() or not args.node_id or args.export_group is None or args.export_group <= 0:
+            parser.error("--bridge-export requires an absolute path, --node-id and a positive --export-group")
+    elif args.bridge_control or args.bridge_capture:
+        if not args.node_id or args.bridge_peer_uid is None or args.bridge_peer_uid <= 0 or args.export_group is not None:
+            parser.error("--bridge-control requires --node-id and a positive --bridge-peer-uid")
+    elif args.node_id is not None or args.export_group is not None or args.bridge_peer_uid is not None:
+        parser.error("bridge options require --bridge-export or --bridge-control")
     if args.answers and not args.easy_setup:
         parser.error("--answers requires --easy-setup")
     if args.generation and not args.check_network:
         parser.error("--generation requires --check-network")
+    if args.days is not None and (not args.traffic_history or not 1 <= args.days <= geofilter_traffic.RETENTION_DAYS):
+        parser.error("--days requires --traffic-history and must be between 1 and 365")
     if args.port is not None and not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
     if not args.check_network and (args.port is not None or args.protocol):
@@ -1640,6 +1794,13 @@ def main():
         parser.error("--archive requires --month")
     if args.port is not None and args.protocol is None:
         args.protocol = "tcp"
+    if args.verify_googlebot:
+        print(geofilter_data.googlebot_hostname(args.verify_googlebot))
+        return
+    if args.traffic_history:
+        with shared_state_lock(args.state_dir):
+            geofilter_traffic.show(args.state_dir, args.days or 7)
+        return
     args.config = args.config or (LEGACY_CONFIG if not CONFIG.exists() and LEGACY_CONFIG.exists() else CONFIG)
     if args.status:
         with shared_state_lock(args.state_dir):
@@ -1664,8 +1825,11 @@ def main():
             if candidates:
                 status_section("Update candidates", "保留・拒否された更新候補")
                 for key, row in candidates.items():
-                    print(f"{key}: {row['status']} {row['reason']}; SHA256 {row['sha256']}; approved={row['approved']}")
+                    source = f"{key} {row['version']}" if "version" in row else key
+                    print(f"{source}: {row['status']} {row['reason']}; SHA256 {row['sha256']}; approved={row['approved']}")
                     if args.detail:
+                        if "publisher_version" in row:
+                            print(f"AWS syncToken={row['publisher_version']} notification MD5={row['aws_notification_md5']}")
                         print(f"added={row['added']} removed={row['removed']} largest_added={row['largest_added']}")
             diagnose_priority()
         return
@@ -1681,6 +1845,21 @@ def main():
         parser.error("run as root")
     os.umask(0o077)
     args.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if args.bridge_control or args.bridge_capture:
+        return bridge_control(args)
+    if args.bridge_approve or args.bridge_recover or args.bridge_review:
+        import geofilter_control as control
+
+        with (args.state_dir / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if args.bridge_recover:
+                control.recover(args.state_dir, load_state(args.state_dir), globals())
+            elif args.bridge_review:
+                print(json.dumps(control.review(args.state_dir, args.bridge_review), indent=2))
+            else:
+                control.approve(args.state_dir, *args.bridge_approve, atomic_write)
+                print("GeoFilter approval recorded for one execution within 300 seconds.")
+        return
     if args.easy_setup:
         return setup(args)
     return run_operation(args)

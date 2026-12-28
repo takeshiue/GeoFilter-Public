@@ -8,18 +8,25 @@ import ipaddress
 import json
 import os
 import re
+import socket
+import ssl
 import tempfile
 import time
 import stat
 import zlib
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Iterator
+
+import geofilter_dbip as dbip
 
 LIMIT = 32 * 1024 * 1024
 EXPANDED = 128 * 1024 * 1024
 MIN_ROWS = 100_000
+PROVIDER_CHANGE_PERCENT = 25
 AI_FEEDS = {
     "ai:openai-search": "https://openai.com/searchbot.json",
     "ai:openai-user": "https://openai.com/chatgpt-user.json",
@@ -41,8 +48,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError("unexpected redirect from dataset provider")
 
 
-def download(url):
-    opener = urllib.request.build_opener(NoRedirect())
+def download(url: str) -> bytes:
+    target = urlsplit(url)
+    if target.scheme != "https" or not target.hostname or target.username is not None or target.fragment:
+        raise ValueError("dataset URL must be HTTPS without credentials or a fragment")
+    opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
     deadline = time.monotonic() + 90
     data = bytearray()
     request = urllib.request.Request(url, headers={"User-Agent": "GeoFilter/0.6"})
@@ -54,14 +64,66 @@ def download(url):
     return bytes(data)
 
 
-def read(path):
+def googlebot_hostname(value: str) -> str:
+    address = ipaddress.ip_address(value)
+    if not address.is_global or address.is_multicast or "%" in value:
+        raise ValueError("Googlebot verification requires a public IP address")
+    try:
+        name = socket.gethostbyaddr(str(address))[0].rstrip(".").lower()
+        if not re.fullmatch(r"(?:crawl-[a-z0-9-]+\.googlebot\.com|geo-crawl-[a-z0-9-]+\.geo\.googlebot\.com)", name):
+            raise ValueError("PTR does not identify a common Google crawler")
+        family = socket.AF_INET if address.version == 4 else socket.AF_INET6
+        results = socket.getaddrinfo(name + ".", None, family, socket.SOCK_STREAM)
+    except OSError as error:
+        raise ValueError("Googlebot DNS verification failed") from error
+    if not any(ipaddress.ip_address(item[4][0]) == address for item in results):
+        raise ValueError("Googlebot forward lookup does not include the supplied IP")
+    return name
+
+
+def unique_json_pairs(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate field in provider JSON")
+        result[key] = value
+    return result
+
+
+def provider_json(raw: bytes) -> dict:
+    doc = json.loads(raw, object_pairs_hook=unique_json_pairs)
+    if not isinstance(doc, dict):
+        raise ValueError("provider JSON must contain an object")
+    return doc
+
+
+def cloudfront_version(raw: bytes) -> int:
+    token = provider_json(raw).get("syncToken")
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9]{1,19}", token):
+        raise ValueError("invalid AWS publication syncToken")
+    return int(token)
+
+
+def previous_cloudfront_version(folder: Path, dataset: dict) -> int | None:
+    if "publisher_version" in dataset:
+        return dataset["publisher_version"]
+    if dataset:
+        try:
+            return cloudfront_version(load_object(folder, dataset["sha256"]))
+        except (OSError, ValueError, KeyError):
+            # Older installations could accept CloudFront data without a publication token.
+            pass
+    return None
+
+
+def read(path: Path, limit: int = LIMIT) -> bytes:
     def opener(name, flags):
         return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     with open(path, "rb", opener=opener) as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise ValueError("expected a regular dataset file")
-        raw = stream.read(LIMIT + 1)
-    if len(raw) > LIMIT:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
         raise ValueError("dataset too large")
     return raw
 
@@ -109,14 +171,19 @@ def check_path(path):
                 raise ValueError(f"dataset path must be a regular file: {item}")
 
 
-def csv_lines(raw):
+def csv_bytes(raw: bytes) -> Iterator[bytes]:
     size = 0
     with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
         while line := stream.readline(1 << 16):
             size += len(line)
             if size > EXPANDED or len(line) == 1 << 16:
                 raise ValueError("expanded database or CSV line exceeds size limit")
-            yield line.decode("utf-8-sig" if size == len(line) else "utf-8")
+            yield line
+
+
+def csv_lines(raw: bytes) -> Iterator[str]:
+    for index, line in enumerate(csv_bytes(raw)):
+        yield line.decode("utf-8-sig" if index == 0 else "utf-8")
 
 
 def db_rows(raw, kind):
@@ -153,7 +220,7 @@ def prefixes(kind, raw, *, legacy=False):
         if any("%" in str(ip) or not ip.is_global or ip.is_multicast for ip in addresses):
             raise ValueError("unexpected non-public exit address")
         return [ipaddress.ip_network(ip) for ip in addresses]
-    doc = json.loads(raw)
+    doc = provider_json(raw)
     if kind == "cdn:cloudflare":
         if doc.get("success") is not True:
             raise ValueError("Cloudflare returned an error")
@@ -248,7 +315,7 @@ def pending_alerts(folder):
 
 
 def _alert_id(source, row):
-    return source, row["sha256"], row["reason"]
+    return source, row["sha256"], row["reason"], row.get("version")
 
 
 def acknowledge_alerts(folder, sent_rows):
@@ -285,17 +352,23 @@ def commit_candidates(folder, release):
     state = _feed_state(folder)
     records = state["current"]
     retained = {key: record for key, record in records.items()
-                if key in release["datasets"] and
-                release["datasets"][key].get("canonical_sha256") != record["sha256"]}
+                if key in release["datasets"] and (
+                    release["datasets"][key].get("canonical_sha256") != record["sha256"]
+                    or key == "country" and (
+                        not record["approved"]
+                        or release["datasets"][key]["version"] != record["version"]
+                        or release["datasets"][key]["last_result"].startswith("fallback:")
+                    )
+                )}
     if retained != records:
         state["current"] = retained
         _save_record(folder, "feed-candidates.json", state)
-        for key in records.keys() - retained.keys():
+        for key in records.keys() - retained.keys() - {"country"}:
             _held_path(Path(folder), key).unlink(missing_ok=True)
 
 
 def reset_candidates(folder):
-    for key in candidates(folder):
+    for key in candidates(folder).keys() - {"country"}:
         _held_path(Path(folder), key).unlink(missing_ok=True)
     for name in ("feed-candidates.json", "feed-attempts.json"):
         (Path(folder) / name).unlink(missing_ok=True)
@@ -325,25 +398,47 @@ def changed_ranges(previous, current):
                 largest_added={f: str(n) for f, n in largest.items()})
 
 
-def inspect_candidate(key, current, baseline, records, folder, raw, readonly, observed_at):
+def excessive_provider_changes(previous: dict, changes: dict) -> list[str]:
+    excessive = []
+    for direction in ("added", "removed"):
+        networks = [ipaddress.ip_network(cidr) for cidr in changes[direction]]
+        for family in (4, 6):
+            # Use address coverage rather than the number of CIDRs, which varies with packing.
+            before = sum(high - low + 1 for low, high in previous.get(str(family), []))
+            changed = sum(network.num_addresses for network in networks if network.version == family)
+            if changed * 100 > before * PROVIDER_CHANGE_PERCENT:
+                excessive.append(f"IPv{family} {direction}")
+    return excessive
+
+
+def inspect_candidate(key, current, baseline, records, folder, raw, readonly, observed_at, *,
+                      publisher_version: int | None = None):
     networks = cidrs(current)
     text = "".join(f"{n}\n" for n in networks)
     digest = hashlib.sha256(text.encode("ascii")).hexdigest()
-    changes = changed_ranges(baseline.get("matches", {}).get(key, {}), current)
+    previous = baseline.get("matches", {}).get(key)
+    changes = changed_ranges(previous or {}, current)
     wide = [n for n in networks if n.prefixlen <= (6 if n.version == 4 else 1)]
     full = [n for n in wide if n.prefixlen == 0]
     if not full and any(not n.is_global or n.is_multicast for n in prefixes(key, raw)):
         raise ValueError("invalid non-public provider range")
     installed = baseline.get("datasets", {}).get(key, {}).get("canonical_sha256")
-    if full or (wide and installed != digest):
+    excessive = excessive_provider_changes(previous, changes) if previous is not None else []
+    if full or (installed != digest and (wide or excessive)):
         status = "rejected" if full else "held"
         spans = ", ".join(map(str, full or wide))
-        reason = f"{status}: {spans}"
+        reason = f"{status}: {spans}" if spans else status
+        if excessive and not full:
+            direction = ", ".join(excessive)
+            reason += f"{'; ' if spans else ': '}{direction} exceeds {PROVIDER_CHANGE_PERCENT}% of applied coverage"
         old = records.get(key, {})
         same = old.get("sha256") == digest and old.get("reason") == reason
         record = dict(status=status, sha256=digest, raw_sha256=hashlib.sha256(raw).hexdigest(),
                       observed_at=observed_at, reason=reason, **changes,
                       approved=same and old["approved"], notified=same and old["notified"])
+        if publisher_version is not None:
+            record["publisher_version"] = publisher_version
+            record["aws_notification_md5"] = hashlib.md5(raw, usedforsecurity=False).hexdigest()
         if not readonly:
             if status == "held":
                 replace(_held_path(folder, key), raw)
@@ -358,10 +453,55 @@ def inspect_candidate(key, current, baseline, records, folder, raw, readonly, ob
     return digest, changes
 
 
+def guard_country(raw: bytes, month: str, current: dict, previous: dict,
+                  records: dict, readonly: bool, observed_at: str) -> str:
+    digest = hashlib.sha256(raw).hexdigest()
+    old = records.get("country", {})
+    excessive = dbip.excessive_jp_changes(previous, current) if previous else []
+    if excessive:
+        reason = f"held: JP {', '.join(excessive)} exceed {dbip.JP_CHANGE_PERCENT}% of applied coverage"
+        same = (old.get("status") == "held" and old.get("sha256") == digest
+                and old.get("version") == month)
+        approved = same and old["approved"]
+        if not readonly:
+            records["country"] = dict(
+                status="held", reason=reason, version=month, sha256=digest, raw_sha256=digest,
+                approved=approved, notified=same and old["notified"], observed_at=observed_at,
+                **changed_ranges(previous, current),
+            )
+        if not approved:
+            raise ValueError(reason)
+    elif not readonly:
+        records.pop("country", None)
+    return digest
+
+
+def reject_country(raw: bytes, month: str, reason: str, records: dict, observed_at: str) -> None:
+    digest = hashlib.sha256(raw).hexdigest()
+    old = records.get("country", {})
+    same = old.get("sha256") == digest and old.get("version") == month and old.get("reason") == reason
+    records["country"] = dict(status="rejected", reason=reason, version=month, sha256=digest,
+                              raw_sha256=digest, approved=False, notified=same and old["notified"],
+                              observed_at=observed_at, added=[], removed=[], largest_added={})
+
+
 def _held_path(folder, key):
     if key not in URLS:
         raise ValueError("unknown provider")
     return folder / "held" / (key.replace(":", "-") + ".json")
+
+
+def configured_signer(policy):
+    """SHA-256 of the signature key a policy demands for country data, or None when updates are unsigned."""
+    geoip = policy.get("geoip", {})
+    if not geoip.get("signed_updates_dir"):
+        return None
+    try:
+        key_path = Path(geoip["signature_public_key"])
+        check_path(key_path)
+        return hashlib.sha256(read(key_path, 65536)).hexdigest()
+    except (KeyError, OSError, ValueError, RuntimeError):  # RuntimeError: symlink loop in Path.resolve()
+        raise ValueError("signature public key unavailable") from None
 
 
 def dataset_sources(policy, folder, *, query=None):
@@ -407,6 +547,11 @@ def collect(policy, folder, month=None, archive=None, refresh=False, readonly=Fa
     if not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", month):
         raise ValueError("invalid data month")
     sources = dataset_sources(policy, folder)
+    geoip = policy.get("geoip", {})
+    signed_dir = geoip.get("signed_updates_dir")
+    public_key = geoip.get("signature_public_key")
+    if archive and signed_dir:
+        raise ValueError("--archive cannot be used with signed DB-IP updates")
     if archive and "country" not in sources:
         raise ValueError("--archive requires a country condition")
     result = {"month": month, "datasets": {}, "matches": {}}
@@ -427,18 +572,47 @@ def collect(policy, folder, month=None, archive=None, refresh=False, readonly=Fa
             decode(key, read(path), wanted, legacy=not modern)
         protected = modern and key.startswith(("ai:", "crawler:", "cdn:"))
         canonical = previous.get("canonical_sha256")
+        baseline_version = previous_cloudfront_version(folder, previous) if key == "cdn:cloudfront" else None
+        publisher_version = baseline_version
+        signer = None
         changes = {}
         try:
+            if key == "country" and signed_dir:
+                key_path = Path(public_key)
+                check_path(key_path)
+                signer_key = read(key_path, 65536)
+                signer = hashlib.sha256(signer_key).hexdigest()
             if key == "country" and archive:
                 raw = read(archive)
                 status = "archive"
                 url = "local archive"
+            elif key == "country" and signed_dir and (
+                refresh or not previous or signer != previous.get("signer_sha256")
+                or key in records or requested_month and previous.get("version") != requested_month
+            ):
+                path_to_archive = Path(signed_dir) / dbip.archive_name(version)
+                check_path(path_to_archive)
+                if not requested_month and not path_to_archive.exists():
+                    version = (now.date().replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+                    path_to_archive = Path(signed_dir) / dbip.archive_name(version)
+                    check_path(path_to_archive)
+                raw = read(path_to_archive)
+                try:
+                    signature = path_to_archive.with_suffix(".gz.sig")
+                    check_path(signature)
+                    dbip.verify_signature(raw, version, read(signature, 65536), signer_key)
+                except (OSError, ValueError) as error:
+                    if not readonly:
+                        reject_country(raw, version, str(error), records, when)
+                    raise
+                status = "signed"
+                url = str(path_to_archive)
             elif protected and not refresh and key in records and records[key]["approved"]:
                 raw = read(_held_path(folder, key))
                 if hashlib.sha256(raw).hexdigest() != records[key]["raw_sha256"]:
                     raise ValueError("held candidate object digest mismatch")
                 status = "approved"
-            elif (refresh or protected and key in records or not previous or
+            elif (refresh or (protected or key == "country") and key in records or not previous or
                   key in ("country", "asn") and requested_month and previous.get("version") != requested_month):
                 try:
                     raw = download(url)
@@ -449,27 +623,53 @@ def collect(policy, folder, month=None, archive=None, refresh=False, readonly=Fa
                     url = f"https://download.db-ip.com/free/dbip-{key}-lite-{version}.csv.gz"
                     raw = download(url)
                 status = "downloaded"
+                if key == "country" and policy.get("config_version") in (4, 5):
+                    try:
+                        dbip.verify_official(raw, version)
+                    except (OSError, ValueError, EOFError, zlib.error, http.client.HTTPException) as error:
+                        if not readonly:
+                            reject_country(raw, version, str(error), records, when)
+                        raise
             else:
                 raw = load_object(folder, previous["sha256"])
                 version = previous.get("version", month)
                 url = previous.get("source", url)
             raw, matches, counts = decode(key, raw, wanted, legacy=not modern)
             if protected:
+                if key == "cdn:cloudfront" and status in ("downloaded", "approved"):
+                    token = cloudfront_version(raw)
+                    if publisher_version is not None and (
+                        token < publisher_version or token == publisher_version and matches[key] !=
+                        active_release.get("matches", {}).get(key)
+                    ):
+                        raise ValueError("AWS publication is older or reuses a publication token with different ranges")
+                    publisher_version = token
                 fetched = records[key]["observed_at"] if status == "approved" else when
                 digest, changes = inspect_candidate(key, matches[key], active_release, records, folder, raw,
-                                                    readonly, fetched)
+                                                    readonly, fetched, publisher_version=publisher_version)
                 canonical = digest
             if key in ("country", "asn") and previous and version < previous["version"]:
                 raise ValueError("refusing older database")
             if previous and (not modern or key in ("country", "asn")) and any(old and (counts[f] * 4 < old or counts[f] > old * 4)
                                 for f, old in previous["counts"].items()):
                 raise ValueError("unexpected dataset size change")
+            if modern and key == "country" and status != "cached":
+                if "JP" in matches:
+                    old_jp = active_release.get("matches", {}).get("JP", active_release.get("countries", {}).get("JP"))
+                    if old_jp is None and previous:
+                        _, old_matches, _ = decode(key, load_object(folder, previous["sha256"]), {"JP"})
+                        old_jp = old_matches["JP"]
+                    canonical = guard_country(raw, version, matches["JP"], old_jp, records, readonly, when)
+                elif not readonly:
+                    records.pop("country", None)
         except (OSError, ValueError, EOFError, csv.Error, KeyError, TypeError, AttributeError,
                 RecursionError, http.client.HTTPException, zlib.error) as error:
             reason = " ".join(str(error).splitlines())
             reason = f"{type(error).__name__}: {ascii(reason)[1:-1][:260]}"
             try:
                 if (archive and key == "country" or not previous or
+                        key == "country" and signed_dir and
+                        (signer is None or previous.get("signer_sha256") != signer) or
                         key in ("country", "asn") and requested_month and previous.get("version") != requested_month):
                     raise ValueError(reason)
                 raw = load_object(folder, previous["sha256"])
@@ -484,6 +684,8 @@ def collect(policy, folder, month=None, archive=None, refresh=False, readonly=Fa
                 continue
             version, url = previous["version"], previous["source"]
             changes = {}
+            canonical = previous.get("canonical_sha256")
+            publisher_version = baseline_version
             status = f"fallback: {reason}"
         digest = hashlib.sha256(raw).hexdigest()
         obj = folder / "objects" / digest
@@ -498,7 +700,7 @@ def collect(policy, folder, month=None, archive=None, refresh=False, readonly=Fa
         fetched_at = previous.get("fetched_at", when)
         if cached.get("sha256") == digest:
             fetched_at = max(fetched_at, cached["fetched_at"])
-        if status in ("downloaded", "archive"):
+        if status in ("downloaded", "archive", "signed"):
             fetched_at = when
         elif status == "approved":
             fetched_at = fetched
@@ -506,7 +708,12 @@ def collect(policy, folder, month=None, archive=None, refresh=False, readonly=Fa
                     fetched_at=fetched_at, last_result=status)
         if canonical:
             meta["canonical_sha256"] = canonical
-        observations[key] = dict(last_attempt=when, fetched_at=meta["fetched_at"], last_result=status, **changes)
+        if signer:
+            meta["signer_sha256"] = signer
+        if publisher_version is not None:
+            meta["publisher_version"] = publisher_version
+        observations[key] = dict(last_attempt=when, fetched_at=fetched_at, last_result=status,
+                                 sha256=digest, version=version, **changes)
         result["datasets"][key] = meta
         result["matches"].update(matches)
         if key == "country":

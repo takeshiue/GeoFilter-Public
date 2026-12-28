@@ -1,0 +1,13 @@
+[Unit]
+Description=Save a sample of GeoFilter traffic counters
+After=geofilter.service
+PartOf=geofilter.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/geofilter --collect-traffic
+StateDirectory=geofilter
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

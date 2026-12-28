@@ -31,7 +31,7 @@ For direct web connections, rules can pass supported AI and search crawler IP ra
 
 ## Simulate inbound traffic before applying changes (v0.7.0)
 
-The `main` branch includes `--simulate`. The v0.6.0-2 packages linked above do not include it. After building and installing v0.7.0 from source, replace the example address with your management IP.
+The `main` branch includes `--simulate`. The v0.6.0-2 packages linked above do not include it. After building and installing v0.8.0 from source, replace the example address with your management IP.
 
 ```sh
 sudo geofilter --simulate --from=192.0.2.10 --port=22
@@ -40,6 +40,16 @@ geofilter --simulate --help
 ```
 
 Compare the first matching rule in the active policy and the candidate configuration. Use `--config=/path/to/config.toml` to try another file. Simulation makes no connections, downloads no data and leaves the configuration unchanged. ASN queries require verified local data. “Cannot evaluate” means the outcome is unknown.
+
+## Added in v0.8.0 (source only)
+
+These are not in the published v0.6.0-2 packages. They are available in v0.8.0 built from source.
+
+- `geofilter --status --detail` shows fetch results and the added and removed ranges of held update candidates. CDN, AI and search feeds are rejected when they cover all addresses and held when their ranges change by more than 25% of the active coverage.
+- Online DB-IP Country Lite updates verify the published SHA-1 over the decompressed CSV for the selected release. With rules using `JP` or `!JP`, a candidate that changes more than 10% from the applied data is held. You can also choose to distribute only signed updates.
+- `sudo geofilter --traffic-history` shows seven days of received, blocked and per-rule packet counts; use `--days 30` for a longer period. GeoFilter samples about every five minutes, keeps 365 days and stores no packet source addresses.
+- `geofilter --verify-googlebot IP` checks whether an observed address is a Google crawler by reverse and forward DNS.
+- `geofilter --simulate` marks a candidate that is only saved as not applied. Data that has not been fetched is reported as cannot-evaluate, with a pointer to `geofilter --apply --audit` (observation only) to fetch it.
 
 ## Test the source
 

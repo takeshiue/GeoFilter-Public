@@ -2,4 +2,7 @@
 set -eu
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
     systemctl daemon-reload || :
+    if systemctl is-active --quiet geofilter.service; then
+        systemctl start geofilter-traffic.timer || :
+    fi
 fi

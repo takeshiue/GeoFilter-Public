@@ -211,6 +211,62 @@ class Simulation(unittest.TestCase):
         path.write_bytes(b"broken")
         self.query("--from=JP", code=1)
 
+    def test_candidate_requiring_signed_country_data_rejects_unsigned_cache(self):
+        key = self.root / "signer.pub"
+        key.write_bytes(b"public key bytes")
+        self.cfg.write_text(f'config_version=5\nrules=[{WEB}]\n[geoip]\ndata_file="{self.root}/country.gz"\n'
+                            f'signed_updates_dir="{self.root}/signed"\nsignature_public_key="{key}"\n')
+        path = self.root / "country.gz"
+        raw = gzip.compress(b"192.0.2.0,192.0.2.255,JP\n2001:db8::,2001:db8::f,US\n")
+        path.write_bytes(raw)
+        record = dict(path=str(path), sha256=hashlib.sha256(raw).hexdigest())
+        self.cache.write_text(json.dumps({"country": record}))
+        self.assertIn("not verified by the configured signer", self.query("--from=JP", code=1))
+        self.cache.write_text(json.dumps({"country": dict(record, signer_sha256="0" * 64)}))
+        self.assertIn("not verified by the configured signer", self.query("--from=JP", code=1))
+        self.cache.write_text(json.dumps({"country": dict(record, signer_sha256=hashlib.sha256(b"public key bytes").hexdigest())}))
+        self.assertIn("IPv4  TCP 443  256", self.query("--from=JP", "--port=443"))
+        key.unlink()
+        self.assertIn("signature public key unavailable", self.query("--from=JP", code=1))
+
+    def test_signer_evidence_matches_collect_and_survives_a_broken_key_path(self):
+        with patch.object(sys, "path", [str(CLI.parent), *sys.path]):
+            import geofilter_simulate as sim
+        data = sim.data
+        key = self.root / "signer.pub"
+        key.write_bytes(b"new key")
+        new = hashlib.sha256(b"new key").hexdigest()
+        cfg = {"geoip": {"signed_updates_dir": str(self.root / "signed"), "signature_public_key": str(key)}}
+        applied = dict(sha256="a" * 64, signer_sha256="f" * 64)
+        sim.require_signer("country", dict(applied, signer_sha256=new), cfg)
+        with self.assertRaisesRegex(ValueError, "not verified"):
+            sim.require_signer("country", applied, cfg)
+        # Version 4 trusts the cache record, but only for identical data.
+        sim.require_signer("country", applied, cfg, dict(applied, signer_sha256=new))
+        with self.assertRaisesRegex(ValueError, "not verified"):
+            sim.require_signer("country", applied, cfg, dict(applied, sha256="b" * 64, signer_sha256=new))
+        with patch.object(data, "check_path", side_effect=RuntimeError("symlink loop")), \
+                self.assertRaisesRegex(ValueError, "public key unavailable"):
+            sim.require_signer("country", applied, cfg)
+
+    def test_unapplied_candidate_and_missing_data_explain_the_next_step(self):
+        self.config('{from=JP,protocol=tcp,ports=[22],action=block}')
+        text = self.query("--from=192.0.2.1", code=1)
+        self.assertIn("saved file, not applied", text)
+        self.assertNotIn("Candidate (enforce)", text)
+        self.assertIn("no verified local data", text)
+        self.assertIn("geofilter --apply --audit", text)
+        self.assertIn("never downloads", text)
+
+    def test_status_says_a_saved_policy_is_not_applied(self):
+        output = StringIO()
+        with patch.dict(self.app, owned_table=lambda *args, **kwargs: None), patch.dict(os.environ, LC_ALL="C"), \
+                redirect_stdout(output):
+            self.app["status"]({"pending": None, "active": None, "previous": None})
+        self.assertIn("table absent", output.getvalue())
+        self.assertIn("Not applied: nothing is filtered yet", output.getvalue())
+        self.assertIn("geofilter --apply --audit", output.getvalue())
+
     def test_loopback_and_help(self):
         self.config(WEB.replace("bypass","block"))
         for ip in ("127.0.0.1","::1"):

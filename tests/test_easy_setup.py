@@ -56,6 +56,35 @@ class SetupTest(unittest.TestCase):
                                answers=None if interactive else self.answers)
         return output.getvalue()
 
+    def test_answers_file_errors_name_the_failed_condition(self):
+        def failure(path):
+            with self.assertRaises(ValueError) as caught:
+                self.ui.Questions(path)
+            return str(caught.exception)
+
+        with patch.dict(os.environ, {"LC_ALL": "C"}):
+            self.answers.write_text("scope = ")
+            self.answers.chmod(0o600)
+            self.assertIn("not valid UTF-8 TOML", failure(self.answers))
+            self.answers.write_text('scope="web"\n')
+            self.answers.chmod(0o664)
+            self.assertIn("writable by group or others", failure(self.answers))
+            self.answers.chmod(0o600)
+            if os.getuid() != 0:  # root owns every file, so the ownership rule cannot trip
+                with patch.object(os, "geteuid", return_value=os.getuid() + 1):
+                    self.assertIn("root under sudo", failure(self.answers))
+            link = self.folder / "link.toml"
+            link.symlink_to(self.answers)
+            self.assertIn("symbolic link", failure(link))
+            self.assertEqual(self.ui.Questions(self.answers).data["scope"], "web")
+
+    def test_saved_notification_address_is_not_reported_as_delivered(self):
+        text = self.web(mail=True) + 'mail_to="ops@example.test"\nmail_from="geofilter@example.test"\nsend_test=false\n'
+        with patch.dict(os.environ, {"LC_ALL": "C"}):
+            output = self.run_setup(text)
+        self.assertIn("Notification address saved. Delivery has not been checked", output)
+        self.send.assert_not_called()
+
     def test_precedence_and_safe_terminal_text(self):
         for env, expected in (({}, False), ({"LANG": "de_DE.UTF-8"}, False),
                               ({"LANG": "ja_JP.UTF-8"}, True),

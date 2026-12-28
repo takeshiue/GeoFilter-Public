@@ -1,7 +1,7 @@
 %global python_executable /usr/bin/python3.12
 
 Name:           geofilter
-Version:        0.7.0
+Version:        0.8.0
 Release:        1
 Summary:        Country and IP filtering for Linux host services
 License:        GPL-3.0-only
@@ -13,6 +13,7 @@ Requires:       %{python_executable}
 Requires:       nftables
 Requires:       systemd
 Requires:       ca-certificates
+Requires:       openssl
 Requires(preun): systemd
 Requires(preun): nftables
 Requires(preun): %{python_executable}
@@ -32,22 +33,27 @@ sh packaging/stage.sh "%{buildroot}" "%{python_executable}" "%{_unitdir}"
 sed -i 's|=/usr/bin/geofilter |=%{python_executable} /usr/bin/geofilter |' "%{buildroot}%{_unitdir}"/geofilter*.service
 
 %check
-test "$(grep -h '^Exec.*=%{python_executable} /usr/bin/geofilter ' "%{buildroot}%{_unitdir}"/geofilter*.service | wc -l)" -eq 5
+test "$(grep -h '^Exec.*=%{python_executable} /usr/bin/geofilter ' "%{buildroot}%{_unitdir}"/geofilter*.service | wc -l)" -eq 6
 "%{buildroot}%{_bindir}/geofilter" --version | grep -Fx "GeoFilter v%{version}"
 "%{buildroot}%{_bindir}/geofilter" --help >/dev/null
 
 %post
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || :
+    if systemctl is-active --quiet geofilter.service; then
+        systemctl start geofilter-traffic.timer || :
+    fi
 fi
 
 %preun
 if [ "$1" -eq 0 ]; then
     if [ -d /run/systemd/system ]; then
         if ! systemctl stop 'geofilter-expire-*.timer' 'geofilter-expire-*.service' \
-                geofilter-update.timer geofilter-notify.timer geofilter-update.service geofilter-notify.service geofilter.service; then
+                geofilter-update.timer geofilter-notify.timer geofilter-traffic.timer \
+                geofilter-update.service geofilter-notify.service geofilter-traffic.service geofilter.service; then
             if systemctl is-active --quiet 'geofilter-expire-*.timer' 'geofilter-expire-*.service' \
-                    geofilter-update.timer geofilter-notify.timer geofilter-update.service geofilter-notify.service geofilter.service; then
+                    geofilter-update.timer geofilter-notify.timer geofilter-traffic.timer \
+                    geofilter-update.service geofilter-notify.service geofilter-traffic.service geofilter.service; then
                 echo "GeoFilter is still active; stop it before removing the package." >&2
                 exit 1
             fi
@@ -77,6 +83,8 @@ fi
 %{_unitdir}/geofilter-update.timer
 %{_unitdir}/geofilter-notify.service
 %{_unitdir}/geofilter-notify.timer
+%{_unitdir}/geofilter-traffic.service
+%{_unitdir}/geofilter-traffic.timer
 %{_mandir}/man8/geofilter.8*
 %lang(ja) %{_mandir}/ja/man8/geofilter.8*
 %dir %{_docdir}/%{name}
@@ -84,6 +92,9 @@ fi
 %license %{_docdir}/%{name}/LICENSE
 
 %changelog
+* Tue Dec 29 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.8.0-1
+- Verify external IP lists, keep daily traffic history and add the optional MCP Bridge and traffic monitor.
+
 * Sun Dec 13 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.7.0-1
 - Simulate inbound rule decisions offline and compare source sets by generation.
 

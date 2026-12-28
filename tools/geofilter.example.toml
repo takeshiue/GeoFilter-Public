@@ -66,7 +66,7 @@ enabled = false
 # from = "geofilter@example.invalid"
 # to = "ops@example.invalid"
 
-# 国別判定では既定の DB-IP Country Lite を使用します。保存先を変更する場合だけ指定します。
+# 国別判定では既定の DB-IP Country Lite を使用します。
 # 定期更新で /var/lib/geofilter の外に保存する例（GeoFilter 専用ディレクトリ）：
 # sudo install -d -m 0700 -o root -g root /srv/geofilter-data
 # sudo systemctl edit geofilter-update.service で次の2行を、先頭の # を除いて保存します。
@@ -76,6 +76,9 @@ enabled = false
 # 更新時は一時ファイルを作って置換するため、ReadWritePaths には親ディレクトリを指定します。
 # [geoip]
 # data_file = "/var/lib/geofilter/geoip/dbip-country-lite.csv.gz"
+# 管理者署名付き更新を使う場合は、次の2項目を同時に指定します。
+# signed_updates_dir = "/var/lib/geofilter/dbip-signed"
+# signature_public_key = "/etc/geofilter/dbip-update-public.pem"
 
 # ASN を使う場合は DB-IP IP to ASN Lite の保存先を設定します。ルールの指定例は from = AS64500 です。
 # [asn]

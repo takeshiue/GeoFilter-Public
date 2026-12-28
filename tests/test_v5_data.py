@@ -163,10 +163,10 @@ class RangeGuardTest(unittest.TestCase):
 
     def test_immutable_baseline_and_diffs_after_rollback(self):
         first = self.fetch("1.1.1.0/24")
-        second = self.fetch("8.8.8.0/24", previous=first)
-        self.assertEqual(feeds.attempts(self.folder)[self.key]["added"], ["8.8.8.0/24"])
-        self.assertEqual(feeds.attempts(self.folder)[self.key]["removed"], ["1.1.1.0/24"])
-        self.fetch("9.9.9.0/24", previous=second)
+        second = self.fetch("1.1.1.0/26", "1.1.1.64/26", "1.1.1.128/26", "8.8.8.0/26", previous=first)
+        self.assertEqual(feeds.attempts(self.folder)[self.key]["added"], ["8.8.8.0/26"])
+        self.assertEqual(feeds.attempts(self.folder)[self.key]["removed"], ["1.1.1.192/26"])
+        self.fetch("1.1.1.0/24", previous=second)
         with patch.object(feeds, "download", side_effect=OSError("unavailable")):
             restored = feeds.collect(self.policy, self.folder, refresh=True, active_release=first)
         self.assertEqual(restored["matches"], first["matches"])
@@ -216,7 +216,7 @@ class RangeGuardTest(unittest.TestCase):
         feeds.acknowledge_alerts(self.folder, [first])
         self.assertEqual(feeds.pending_alerts(self.folder), [second])
         self.assertFalse(feeds.candidates(self.folder)[self.key]["notified"])
-        recovered = observe("8.8.8.0/24")
+        recovered = observe("1.1.1.0/24")
         feeds.commit_candidates(self.folder, recovered)
         self.assertFalse(feeds.candidates(self.folder))
         self.assertEqual(feeds.pending_alerts(self.folder), [second])

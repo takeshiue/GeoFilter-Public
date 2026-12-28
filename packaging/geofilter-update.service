@@ -12,4 +12,6 @@ StateDirectoryMode=0700
 TimeoutStartSec=infinity
 NoNewPrivileges=yes
 ProtectSystem=strict
+# Signed DB-IP updates verify with a temporary key file, and strict leaves /tmp read-only.
+PrivateTmp=yes
 ProtectHome=yes
