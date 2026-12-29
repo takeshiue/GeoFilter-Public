@@ -110,6 +110,14 @@ class OperationsTest(unittest.TestCase):
         with self.assertRaisesRegex(control.Rejected, "signature_key_unavailable"):
             ops.release_for_policy(folder, active, policy, allow_staged=False)
 
+    def test_a_missing_signature_key_does_not_block_a_policy_that_uses_no_country_data(self):
+        policy = {"config_version": 5, "cdn": {}, "tor": {"enabled": False},
+                  "rules": [{"from": {"any_of": ["192.0.2.4/32"]}, "protocol": "tcp", "ports": [22], "action": "block"}],
+                  "geoip": {"signed_updates_dir": str(self.args.state_dir / "signed"),
+                            "signature_public_key": str(self.args.state_dir / "absent.pub")}}
+        release = {"matches": {}, "datasets": {}}
+        self.assertIs(ops.release_for_policy(self.args.state_dir, {"release": release}, policy, allow_staged=False), release)
+
     def test_staged_country_data_is_rechecked_against_the_current_signer(self):
         key = self.args.state_dir / "signer.pub"
         key.write_bytes(b"signer")

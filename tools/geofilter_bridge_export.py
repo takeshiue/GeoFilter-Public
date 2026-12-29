@@ -82,8 +82,9 @@ def payload(node_id: str, state: dict, live: dict, saved: dict) -> dict:
     result = {"schema_version": 1, "node_id": node_id, "exported_at": datetime.now().astimezone().isoformat(),
               "config": {"active": live, "saved": saved}, "days": dict(sorted(days.items()))}
     if len(days) < len(state["days"]):
-        result["history_truncated_before"] = (min(days) if days
-                                              else (date_type.fromisoformat(max(state["days"])) + timedelta(days=1)).isoformat())
+        # Days after the newest omitted one that have no entry really had no samples, so they stay no_samples.
+        newest_omitted = max(state["days"].keys() - days.keys())
+        result["history_truncated_before"] = (date_type.fromisoformat(newest_omitted) + timedelta(days=1)).isoformat()
     return result
 
 

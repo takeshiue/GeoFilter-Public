@@ -316,12 +316,13 @@ def masked_rule(rule: dict) -> dict:
 
 def signed_as_required(folder: Path, release: dict, policy: dict) -> bool:
     """Applied country data must have been verified by the signer the saved policy now demands."""
+    # Decide whether country data matters before reading the key, so a policy that never uses it is not blocked by it.
+    if not policy.get("geoip", {}).get("signed_updates_dir") or "country" not in geofilter_data.dataset_sources(policy, folder):
+        return True
     try:
         signer = geofilter_data.configured_signer(policy)
     except ValueError:
         raise control.Rejected("signature_key_unavailable") from None
-    if signer is None or "country" not in geofilter_data.dataset_sources(policy, folder):
-        return True
     return release.get("datasets", {}).get("country", {}).get("signer_sha256") == signer
 
 

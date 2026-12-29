@@ -74,6 +74,18 @@ class BridgeExportTest(unittest.TestCase):
             nothing = export.payload("node-1", state, {}, {})
         self.assertEqual((nothing["days"], nothing["history_truncated_before"]), ({}, "2026-12-09"))
 
+    def test_days_without_samples_after_the_cut_stay_no_samples(self):
+        for hours, packets in ((0, 5), (72, 9)):
+            self.sample(0, elapsed=hours * 60, fresh=True)
+            self.sample(packets, elapsed=hours * 60 + 1)
+        state = traffic.read(self.directory)
+        self.assertEqual(sorted(state["days"]), ["2026-12-06", "2026-12-09"])
+        newest = len(json.dumps(export.daily(state["days"]["2026-12-09"], state["labels"]), separators=(",", ":")))
+        with mock.patch.object(export, "DAYS_BUDGET", newest + 20):
+            cut = export.payload("node-1", state, {}, {})
+        # 12-07 and 12-08 never had samples, so only 12-06 and earlier are unavailable.
+        self.assertEqual((sorted(cut["days"]), cut["history_truncated_before"]), (["2026-12-09"], "2026-12-07"))
+
     def test_export_refuses_the_control_only_peer_uid_option(self):
         script = str(Path(__file__).resolve().parents[1] / "tools" / "geoip-web.py")
         base = [sys.executable, "-B", script, "--bridge-export", "/tmp/report.json", "--node-id", "node-1",
