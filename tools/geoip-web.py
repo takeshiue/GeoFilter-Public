@@ -980,6 +980,11 @@ def confirm_state(folder, state, snapshot, update_result=None, *, sync_timer=Fal
     previous = state["previous"] if json.dumps(snapshot, sort_keys=True) == json.dumps(old, sort_keys=True) else old
     next_state = dict(state, active=snapshot, previous=previous, pending=None,
                       update=update_result or state["update"])
+    last_fetch = state.get("last_fetch")
+    if old and last_fetch and "applied" not in last_fetch and last_fetch.get("generation") == old.get("generation"):
+        # A state written before "applied" existed ties the checked data to a generation only until the generation moves.
+        applied = {name: meta["sha256"] for name, meta in old["release"]["datasets"].items()}
+        next_state["last_fetch"] = dict(last_fetch, applied=applied)
     history.transition(next_state, snapshot, "confirmed")
     if snapshot and snapshot.get("generation"):
         if not snapshot["policy"]["mail"]:

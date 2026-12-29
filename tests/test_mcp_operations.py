@@ -68,6 +68,35 @@ class OperationsTest(unittest.TestCase):
         self.assertEqual(control.review(self.args.state_dir, preview["digest"])["after_rules"][0]["from"],
                          {"any_of": ["192.0.2.4/32"]})
 
+    def test_preview_shows_the_saved_rules_in_the_same_form_as_the_candidate_rules(self):
+        self.args.config.write_text(self.args.config.read_text().replace(
+            'from = "ALL"', 'from = "all_of:not:JP,not:US"'), encoding="utf-8")
+        preview = self.call("save_rules", digest=None, rules=None, debug_enabled=False)["result"]
+        self.assertEqual(preview["before_rules"][0]["from"], {"all_of": ["!JP", "!US"]})
+        self.assertEqual(preview["before_rules"][0]["from"], preview["after_rules"][0]["from"])
+
+    def test_confirming_rechecks_the_signer_that_the_saved_policy_requires(self):
+        key = self.args.state_dir / "signer.pub"
+        key.write_bytes(b"signer")
+        signer = __import__("hashlib").sha256(b"signer").hexdigest()
+        policy = dict(self.active["policy"], rules=[{"from": {"any_of": ["JP"]}, "protocol": "tcp", "ports": [22], "action": "block"}],
+                      geoip={"signed_updates_dir": str(self.args.state_dir / "signed"), "signature_public_key": str(key)})
+        release = {"matches": {"JP": {}}, "month": "2026-12",
+                   "datasets": {"country": {"sha256": "a" * 64, "signer_sha256": signer}}}
+        self.app["confirm_state"] = Mock()
+        self.app["stop_expiry"] = Mock()
+        self.state["pending"] = {
+            "snapshot": dict(self.active, generation="new", policy=policy, release=release),
+            "deadline": time.monotonic() + 60, "changes": {}, "token": "timer",
+            "bridge_confirmation": {"actor": ["operator", "test", "a" * 64], "action": "confirm_data"}}
+        # The key file was replaced while the change was provisional.
+        key.write_bytes(b"replaced signer")
+        with self.assertRaisesRegex(control.Rejected, "stale_staged_dataset"):
+            self.call("confirm_data", generation="new")
+        self.app["confirm_state"].assert_not_called()
+        key.write_bytes(b"signer")
+        self.assertEqual(self.call("confirm_data", generation="new")["result"]["outcome"], "confirmed")
+
     def test_save_accepts_compound_source_strings_like_the_configuration_file(self):
         for text, expected in (("any_of:JP,US", {"any_of": ["JP", "US"]}),
                                ("all_of:not:JP,not:US", {"all_of": ["!JP", "!US"]}),

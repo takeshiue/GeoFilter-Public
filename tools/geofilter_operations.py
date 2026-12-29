@@ -378,6 +378,9 @@ def changes(args, data: dict, state: dict, app: dict) -> dict:
         ensure_local_timers_unchanged(active, snapshot["policy"])
         if action == "confirm_change" and snapshot["release"] != active["release"]:
             raise control.Rejected("dataset_apply_permission_required")
+        # The signer may have been replaced during the trial window; an unconfirmed change rolls back on its own.
+        if not signed_as_required(args.state_dir, snapshot["release"], snapshot["policy"]):
+            raise control.Rejected("stale_staged_dataset")
         app["confirm_state"](args.state_dir, state, snapshot, sync_timer=False, changes=pending["changes"])
         app["stop_expiry"](pending["token"])
         record_action(args, data, action, app, generation=parameters["generation"])
@@ -399,7 +402,9 @@ def changes(args, data: dict, state: dict, app: dict) -> dict:
         if debug_enabled is not None:
             updated = set_debug(updated, debug_enabled, app)
         policy = app["current_policy"](app["load_settings"](updated), updated)
-        details.update(candidate_sha256=control.sha(updated), before_rules=app["load_settings"](saved)["rules"],
+        # Parsed like after_rules, so the preview compares like with like instead of raw file spelling against parsed atoms.
+        saved_policy = app["current_policy"](app["load_settings"](saved), saved)
+        details.update(candidate_sha256=control.sha(updated), before_rules=saved_policy["rules"],
                        after_rules=policy["rules"], before_debug=app["read_config"](args.config)["debug"],
                        after_debug=policy["debug"])
     elif action in ("try_config", "try_config_with_data"):

@@ -113,6 +113,31 @@ class ProviderFeedTrustTest(unittest.TestCase):
         self.assertEqual(retained["datasets"][key]["publisher_version"], 102)
         self.assertIn("reuses a publication token", retained["datasets"][key]["last_result"])
 
+    def test_refresh_records_which_data_the_latest_fetch_was_checked_against(self):
+        app = runpy.run_path(str(Path(feeds.__file__).with_name("geoip-web.py")))
+        refresh = app["refresh_current"]
+        old = {"generation": "g1", "policy": {"config_version": 5},
+               "release": {"datasets": {"cdn:cloudfront": {"sha256": "a" * 64}}}}
+        saved = []
+        overrides = dict(collect_current=lambda *a, **k: {"datasets": {"cdn:cloudfront": {"last_result": "unchanged"}}},
+                         geofilter_data=SimpleNamespace(delta=lambda *a, **k: {}), prune=lambda folder: None,
+                         save_state=lambda folder, state: saved.append(state))
+        with patch.dict(refresh.__globals__, overrides):
+            refresh(SimpleNamespace(state_dir=self.folder, scheduled=False), {"active": old})
+        self.assertEqual(saved[-1]["last_fetch"]["applied"], {"cdn:cloudfront": "a" * 64})
+
+    def test_a_state_from_before_applied_existed_is_upgraded_when_the_generation_moves(self):
+        app = runpy.run_path(str(Path(feeds.__file__).with_name("geoip-web.py")))
+        confirm = app["confirm_state"]
+        old = {"generation": "g1", "release": {"datasets": {"cdn:cloudfront": {"sha256": "a" * 64}}}}
+        snapshot = dict(old, generation="g2", policy={"mail": None, "config_version": 4})
+        saved = []
+        state = {"active": old, "previous": None, "update": "x", "last_fetch": {"generation": "g1", "datasets": {}}}
+        overrides = dict(history=SimpleNamespace(transition=lambda *a: None), save_state=lambda folder, s: saved.append(s))
+        with patch.dict(confirm.__globals__, overrides):
+            confirm(self.folder, state, snapshot)
+        self.assertEqual(saved[-1]["last_fetch"]["applied"], {"cdn:cloudfront": "a" * 64})
+
     def test_hold_same_size_replacement_and_require_exact_approval(self):
         key = "ai:openai-search"
         baseline = self.fetch(key, self.openai(["1.1.1.0/24"], "2606:4700::/32"))
