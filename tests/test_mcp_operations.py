@@ -101,6 +101,23 @@ class OperationsTest(unittest.TestCase):
         with self.assertRaisesRegex(control.Rejected, "signature_key_unavailable"):
             ops.release_for_policy(folder, active, policy, allow_staged=False)
 
+    def test_staged_country_data_is_rechecked_against_the_current_signer(self):
+        key = self.args.state_dir / "signer.pub"
+        key.write_bytes(b"signer")
+        signer = __import__("hashlib").sha256(b"signer").hexdigest()
+        policy = {"config_version": 5, "cdn": {}, "tor": {"enabled": False}, "source": "saved config",
+                  "rules": [{"from": {"any_of": ["JP"]}, "protocol": "tcp", "ports": [22], "action": "block"}],
+                  "geoip": {"signed_updates_dir": str(self.args.state_dir / "signed"), "signature_public_key": str(key)}}
+        active = {"generation": "g1"}
+        staged = {"matches": {"JP": {}}, "datasets": {"country": {"sha256": "a" * 64, "signer_sha256": signer}}}
+        path = self.args.state_dir / "bridge-datasets-saved.json"
+        path.write_text(json.dumps({"generation": "g1", "policy_sha256": control.sha("saved config"), "release": staged}))
+        self.assertEqual(ops.staged_release(self.args.state_dir, "saved", active, policy), staged)
+        # The key file was replaced after staging, so the staged signer no longer matches.
+        key.write_bytes(b"replaced signer")
+        with self.assertRaisesRegex(control.Rejected, "stale_staged_dataset"):
+            ops.staged_release(self.args.state_dir, "saved", active, policy)
+
     def test_live_distinguishes_audit_and_changed_generation(self):
         metrics = {"rule": ["audit", "blocked", "tcp/443"]}
         ports = {"tcp": [443], "udp": []}

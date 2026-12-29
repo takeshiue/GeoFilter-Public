@@ -302,6 +302,9 @@ def staged_release(folder: Path, view: str, active: dict, policy: dict) -> dict:
         raise control.Rejected("no_staged_dataset") from None
     if update["generation"] != active["generation"] or update["policy_sha256"] != control.sha(policy["source"]):
         raise control.Rejected("stale_staged_dataset")
+    # The staged data was verified when fetched; the required signer may have changed since.
+    if not signed_as_required(folder, update["release"], policy):
+        raise control.Rejected("stale_staged_dataset")
     return update["release"]
 
 
