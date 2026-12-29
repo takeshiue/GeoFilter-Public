@@ -51,6 +51,12 @@ These are not in the published v0.6.0-2 packages. They are available in v0.8.0 b
 - `geofilter --verify-googlebot IP` checks whether an observed address is a Google crawler by reverse and forward DNS.
 - `geofilter --simulate` marks a candidate that is only saved as not applied. Data that has not been fetched is reported as cannot-evaluate, with a pointer to `geofilter --apply --audit` (observation only) to fetch it.
 
+### MCP Bridge (optional)
+
+A separate program that lets MCP clients such as AI assistants read GeoFilter's configuration and daily totals and make approval-gated changes (MCP is a standard for connecting AI to external tools). It is currently available only as a development version, is not offered to the public, and is not included in this repository. All GeoFilter features work without the Bridge.
+
+Options in the source that start with `--bridge-` are for the Bridge and are not normally used.
+
 ## Test the source
 
 The tests use Linux, Python 3.11 or later, and Git.

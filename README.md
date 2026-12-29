@@ -51,6 +51,12 @@ geofilter --simulate --help
 - `geofilter --verify-googlebot IP`: 観測した IP が Google のクローラーかを、逆引きと正引きで確認します。
 - `geofilter --simulate`: 保存しただけの変更案は「未適用」と表示します。未取得のデータは判定不能となり、`geofilter --apply --audit`（観察のみ）で取得するよう案内します。
 
+### MCP Bridge（オプション）
+
+AI アシスタントなどの MCP クライアントから、GeoFilter の設定や日別集計を参照し、承認付きで変更するための別プログラムです（MCP は、AI が外部のツールに接続するための規格です）。現在は開発版のみで、一般には提供しておらず、このリポジトリにも含まれません。GeoFilter 本体の機能は、Bridge がなくてもすべて使えます。
+
+ソースにある `--bridge-` で始まる引数は Bridge 用で、通常は使いません。
+
 ## ソースから確認する
 
 Linux と Python 3.11 以上で実行できます。テストには Git も使用します。
