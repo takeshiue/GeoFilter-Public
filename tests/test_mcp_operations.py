@@ -59,6 +59,15 @@ class OperationsTest(unittest.TestCase):
         self.assertEqual(self.state["active"]["policy"]["ports"]["tcp"], [443])
         self.assertEqual(self.call("history")["result"]["actions"][0]["action"], "save_rules")
 
+    def test_preview_reply_masks_addresses_but_the_node_review_file_keeps_them(self):
+        rules = [{"from": "192.0.2.4/32", "protocol": "tcp", "ports": [443], "action": "block"}]
+        preview = self.call("save_rules", digest=None, rules=rules, debug_enabled=None)["result"]
+        self.assertEqual(preview["after_rules"][0]["from"], {"any_of": ["<address>"]})
+        self.assertNotIn("192.0.2.4", json.dumps(preview))
+        self.assertIn("192.0.2.4", (self.args.state_dir / "bridge-preview.json").read_text())
+        self.assertEqual(control.review(self.args.state_dir, preview["digest"])["after_rules"][0]["from"],
+                         {"any_of": ["192.0.2.4/32"]})
+
     def test_save_accepts_compound_source_strings_like_the_configuration_file(self):
         for text, expected in (("any_of:JP,US", {"any_of": ["JP", "US"]}),
                                ("all_of:not:JP,not:US", {"all_of": ["!JP", "!US"]}),

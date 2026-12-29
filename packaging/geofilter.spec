@@ -1,7 +1,7 @@
 %global python_executable /usr/bin/python3.12
 
 Name:           geofilter
-Version:        0.8.0
+Version:        0.8.1
 Release:        1
 Summary:        Country and IP filtering for Linux host services
 License:        GPL-3.0-only
@@ -92,6 +92,10 @@ fi
 %license %{_docdir}/%{name}/LICENSE
 
 %changelog
+* Tue Dec 29 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.8.1-1
+- Recheck the signer of staged country data, keep the CloudFront rollback guard across configuration-only changes
+  and keep large daily traffic exports readable.
+
 * Tue Dec 29 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.8.0-1
 - Verify external IP lists, keep daily traffic history and add the optional MCP Bridge and traffic monitor.
 

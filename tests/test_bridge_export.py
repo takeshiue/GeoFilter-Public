@@ -1,9 +1,11 @@
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import geofilter_bridge_export as export
@@ -54,6 +56,31 @@ class BridgeExportTest(unittest.TestCase):
     def day(self):
         state = traffic.read(self.directory)
         return export.daily(state["days"]["2026-12-06"], state["labels"])
+
+    def test_the_export_keeps_the_newest_days_that_fit_and_names_the_cut(self):
+        for hours, packets in ((0, 5), (24, 7), (48, 9)):
+            self.sample(0, elapsed=hours * 60, fresh=True)
+            self.sample(packets, elapsed=hours * 60 + 1)
+        state = traffic.read(self.directory)
+        self.assertEqual(sorted(state["days"]), ["2026-12-06", "2026-12-07", "2026-12-08"])
+        full = export.payload("node-1", state, {}, {})
+        self.assertNotIn("history_truncated_before", full)
+        one_day = len(json.dumps(export.daily(state["days"]["2026-12-08"], state["labels"]), separators=(",", ":")))
+        with mock.patch.object(export, "DAYS_BUDGET", one_day + 20):
+            cut = export.payload("node-1", state, {}, {})
+        self.assertEqual(sorted(cut["days"]), ["2026-12-08"])
+        self.assertEqual(cut["history_truncated_before"], "2026-12-08")
+        with mock.patch.object(export, "DAYS_BUDGET", 1):
+            nothing = export.payload("node-1", state, {}, {})
+        self.assertEqual((nothing["days"], nothing["history_truncated_before"]), ({}, "2026-12-09"))
+
+    def test_export_refuses_the_control_only_peer_uid_option(self):
+        script = str(Path(__file__).resolve().parents[1] / "tools" / "geoip-web.py")
+        base = [sys.executable, "-B", script, "--bridge-export", "/tmp/report.json", "--node-id", "node-1",
+                "--export-group", "5"]
+        refused = subprocess.run(base + ["--bridge-peer-uid", "5"], capture_output=True, text=True)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("does not take --bridge-peer-uid", refused.stderr)
 
     def test_dataset_change_leaves_transition_unattributed(self):
         self.sample(0, fresh=True)

@@ -39,7 +39,7 @@ import geofilter_history as history
 import geofilter_policy as ordered_policy
 
 TABLE = "geoip_web"
-VERSION = "v0.8.0"
+VERSION = "v0.8.1"
 CONFIG_VERSION = 5
 LEGACY_CONFIG_VERSION = 1
 FAMILIES = {4: ipaddress.IPv4Address, 6: ipaddress.IPv6Address}
@@ -1249,7 +1249,9 @@ def collect_current(args, state, policy, *, refresh=False, readonly=False, notif
     cloudfront = baseline.get("datasets", {}).get("cdn:cloudfront")
     last_fetch = state.get("last_fetch") or {}
     observed = last_fetch.get("datasets", {}).get("cdn:cloudfront", {}).get("publisher_version")
-    if (cloudfront and last_fetch.get("generation") == active.get("generation")
+    # A config-only change makes a new generation around the same data, so the data identity must also count.
+    same_data = (cloudfront and last_fetch.get("applied", {}).get("cdn:cloudfront") == cloudfront.get("sha256"))
+    if (cloudfront and (last_fetch.get("generation") == active.get("generation") or same_data)
             and observed is not None and observed > cloudfront.get("publisher_version", -1)):
         cloudfront = dict(cloudfront, publisher_version=observed)
         baseline = dict(baseline, datasets=baseline["datasets"] | {"cdn:cloudfront": cloudfront})
@@ -1294,7 +1296,8 @@ def refresh_current(args, state):
         # digest but leaves the already installed generation and its object intact.
         changes = geofilter_data.delta(old["release"], release, folder, detail=old["policy"]["config_version"] == 5)
         if not changes:
-            checked = dict(generation=old["generation"], datasets=release["datasets"])
+            checked = dict(generation=old["generation"], datasets=release["datasets"],
+                           applied={name: meta["sha256"] for name, meta in old["release"]["datasets"].items()})
             save_state(folder, dict(state, last_fetch=checked, update=f"{stamp} unchanged{detail}"))
             print("kept the active dataset generation" if warning else "no dataset changes")
         elif owned_table() is None:
@@ -1767,8 +1770,10 @@ def main():
     if args.include_firewall and args.bridge_export is None:
         parser.error("--include-firewall requires --bridge-export")
     if args.bridge_export is not None:
-        if not args.bridge_export.is_absolute() or not args.node_id or args.export_group is None or args.export_group <= 0:
-            parser.error("--bridge-export requires an absolute path, --node-id and a positive --export-group")
+        if (not args.bridge_export.is_absolute() or not args.node_id or args.export_group is None or args.export_group <= 0
+                or args.bridge_peer_uid is not None):
+            parser.error("--bridge-export requires an absolute path, --node-id and a positive --export-group, "
+                         "and does not take --bridge-peer-uid")
     elif args.bridge_control or args.bridge_capture:
         if not args.node_id or args.bridge_peer_uid is None or args.bridge_peer_uid <= 0 or args.export_group is not None:
             parser.error("--bridge-control requires --node-id and a positive --bridge-peer-uid")

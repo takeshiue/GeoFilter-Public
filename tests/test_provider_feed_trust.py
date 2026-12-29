@@ -96,6 +96,23 @@ class ProviderFeedTrustTest(unittest.TestCase):
         self.assertEqual(retained["datasets"][key]["publisher_version"], 102)
         self.assertIn("reuses a publication token", retained["datasets"][key]["last_result"])
 
+    def test_aws_latest_fetch_survives_a_config_only_generation_change(self):
+        key = "cdn:cloudfront"
+        baseline = self.fetch(key, self.aws("100", "1.1.1.0/24"))
+        current = self.fetch(key, self.aws("102", "1.1.1.0/24"), baseline)
+        # Same data, new generation, as when only the rules change.
+        state = {"active": {"generation": "after-rule-change", "release": baseline},
+                 "last_fetch": {"generation": "active", "datasets": current["datasets"],
+                                "applied": {key: baseline["datasets"][key]["sha256"]}}}
+        policy = {"config_version": 5, "rules": [{"from": {"any_of": [key]}}],
+                  "cdn": {"cloudfront": {"data_file": str(self.folder / "cloudfront.json")}}}
+        app = runpy.run_path(str(Path(feeds.__file__).with_name("geoip-web.py")))
+        with patch.object(feeds, "download", return_value=self.aws("101", "1.1.1.0/24")):
+            retained = app["collect_current"](SimpleNamespace(state_dir=self.folder, month=None, archive=None),
+                                               state, policy, refresh=True)
+        self.assertEqual(retained["datasets"][key]["publisher_version"], 102)
+        self.assertIn("reuses a publication token", retained["datasets"][key]["last_result"])
+
     def test_hold_same_size_replacement_and_require_exact_approval(self):
         key = "ai:openai-search"
         baseline = self.fetch(key, self.openai(["1.1.1.0/24"], "2606:4700::/32"))

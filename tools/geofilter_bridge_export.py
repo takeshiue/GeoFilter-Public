@@ -5,12 +5,14 @@ import re
 import socket
 import subprocess
 import tempfile
-from datetime import datetime
+from datetime import date as date_type, datetime, timedelta
 from pathlib import Path
 
 import geofilter_traffic
 
 NODE_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
+# bridge/node_api.py rejects exports above 64 MiB; the rest of the report needs well under 16 MiB.
+DAYS_BUDGET = 48 * 1024 * 1024
 
 
 def summarize(policy: dict) -> dict:
@@ -67,9 +69,22 @@ def daily(day: dict, labels: dict) -> dict:
 def payload(node_id: str, state: dict, live: dict, saved: dict) -> dict:
     if not NODE_ID.fullmatch(node_id):
         raise ValueError("invalid node ID")
-    return {"schema_version": 1, "node_id": node_id, "exported_at": datetime.now().astimezone().isoformat(),
-            "config": {"active": live, "saved": saved},
-            "days": {date: daily(day, state["labels"]) for date, day in state["days"].items()}}
+    # The node API refuses reports over 64 MiB, which would make every read fail; keep the newest days
+    # that fit and say which dates were left out so they are not mistaken for days without samples.
+    days = {}
+    used = 0
+    for date in sorted(state["days"], reverse=True):
+        day = daily(state["days"][date], state["labels"])
+        used += len(json.dumps(day, separators=(",", ":"))) + len(date) + 6
+        if used > DAYS_BUDGET:
+            break
+        days[date] = day
+    result = {"schema_version": 1, "node_id": node_id, "exported_at": datetime.now().astimezone().isoformat(),
+              "config": {"active": live, "saved": saved}, "days": dict(sorted(days.items()))}
+    if len(days) < len(state["days"]):
+        result["history_truncated_before"] = (min(days) if days
+                                              else (date_type.fromisoformat(max(state["days"])) + timedelta(days=1)).isoformat())
+    return result
 
 
 def operations(version: str, state: dict, snapshot: dict | None, live: dict, saved: dict,

@@ -31,7 +31,7 @@ For direct web connections, rules can pass supported AI and search crawler IP ra
 
 ## Simulate inbound traffic before applying changes (v0.7.0)
 
-The `main` branch includes `--simulate`. The v0.6.0-2 packages linked above do not include it. After building and installing v0.8.0 from source, replace the example address with your management IP.
+The `main` branch includes `--simulate`. The v0.6.0-2 packages linked above do not include it. After building and installing v0.8.1 from source, replace the example address with your management IP.
 
 ```sh
 sudo geofilter --simulate --from=192.0.2.10 --port=22
@@ -43,7 +43,7 @@ Compare the first matching rule in the active policy and the candidate configura
 
 ## Added in v0.8.0 (source only)
 
-These are not in the published v0.6.0-2 packages. They are available in v0.8.0 built from source.
+These are not in the published v0.6.0-2 packages. They are available in v0.8.1 built from source.
 
 - `geofilter --status --detail` shows fetch results and the added and removed ranges of held update candidates. CDN, AI and search feeds are rejected when they cover all addresses and held when their ranges change by more than 25% of the active coverage.
 - Online DB-IP Country Lite updates verify the published SHA-1 over the decompressed CSV for the selected release. With rules using `JP` or `!JP`, a candidate that changes more than 10% from the applied data is held. You can also choose to distribute only signed updates.

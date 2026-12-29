@@ -308,6 +308,12 @@ def staged_release(folder: Path, view: str, active: dict, policy: dict) -> dict:
     return update["release"]
 
 
+def masked_rule(rule: dict) -> dict:
+    # before_rules keep the configuration file's spelling; an unfamiliar atom such as "not:JP" is masked too, which errs safe.
+    key, atoms = geofilter_policy.source_expression(rule["from"])
+    return geofilter_traffic.mask_rule(rule | {"from": {key: atoms}})
+
+
 def signed_as_required(folder: Path, release: dict, policy: dict) -> bool:
     """Applied country data must have been verified by the signer the saved policy now demands."""
     try:
@@ -411,7 +417,10 @@ def changes(args, data: dict, state: dict, app: dict) -> dict:
     details["digest"] = digest
     if parameters["digest"] is None:
         app["atomic_write"](args.state_dir / "bridge-preview.json", json.dumps(details))
-        return result(data, outcome="preview", **details)
+        # The node-side review file keeps real addresses for the administrator; the MCP reply never does.
+        shown = {key: [masked_rule(rule) for rule in value] if key in ("before_rules", "after_rules") else value
+                 for key, value in details.items()}
+        return result(data, outcome="preview", **shown)
     approval, deadline = control.approved(args.state_dir, action, parameters["digest"], digest)
     if action == "save_rules":
         control.geofilter_ui.save_candidate(
