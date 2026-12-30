@@ -18,6 +18,19 @@ Run `geofilter --version` to confirm that it prints `GeoFilter v0.6.0`. The `-2`
 
 The [release page](https://github.com/takeshiue/GeoFilter-Public/releases/tag/v0.6.0-2) also includes the source RPM and SHA-256 checksums.
 
+### What we tested on Ubuntu 26.04.1 LTS
+
+The Ubuntu package targets 24.04. Ubuntu 26.04.1 is outside official support. On December 31, 2026 (JST), we tested two KVM guests provisioned from the official Ubuntu cloud image (amd64, Python 3.14.4).
+
+| DEB | Checks |
+|---|---|
+| GeoFilter-Public release 0.6.0-2 | We installed the package with dpkg and replaced the defaults with four test rules. After rebooting, we verified rule restoration and six allow/block cases for traffic to the host. |
+| Unreleased test builds 0.7.0-1 → 0.8.1-1 | We explicitly chose to keep the existing configuration during the dpkg upgrade and reconnected over SSH. With UFW and a separate sync script outside the package, we verified six host and six DNAT forwarding cases at each stage (before upgrade, after upgrade and after reboot), for 36 cases in total. On 0.8.1-1 we also tested scheduled updates using signed synthetic data and a shortened timer. |
+
+We tested traffic from network namespaces inside the guests only with explicit source IP rules on IPv4 TCP ports 80 and 443. We did not test installation via curl and apt, Easy Setup, external connections, live data downloads, Docker, IPv6 or UDP on 26.04.1.
+
+When we reproduced only the documentation exclusions used on minimal installations by running `dpkg --unpack` into separate root directories, all three versions omitted the separate example file and man pages. We did not test a minimal OS installation. Choose the example for your version from [release 0.6.0-2](https://github.com/takeshiue/GeoFilter-Public/blob/v0.6.0-2/tools/geofilter.example.toml) or [main](https://github.com/takeshiue/GeoFilter-Public/blob/main/tools/geofilter.example.toml).
+
 ## Start in audit mode
 
 ```sh

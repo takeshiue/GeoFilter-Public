@@ -18,6 +18,19 @@ GeoFilter は、Linux サーバーが受け付ける TCP・UDP 通信を、接�
 
 [リリースページ](https://github.com/takeshiue/GeoFilter-Public/releases/tag/v0.6.0-2)には、ソース RPM と各配布ファイルの SHA-256 一覧もあります。
 
+### Ubuntu 26.04.1 LTS で確認した範囲
+
+Ubuntu 向けの配布対象は 24.04 です。26.04.1 は正式サポートの対象外です。2026年12月31日（JST）に公式クラウドイメージを使い、KVM ゲスト2台（amd64、Python 3.14.4）で次の試験を行いました。
+
+| DEB | 確認した内容 |
+|---|---|
+| GeoFilter-Public 公開版 0.6.0-2 | dpkg で新規導入し、初期設定を試験用の4規則に変更。OS 再起動後に規則の復元とホスト宛て通信6件の許可・遮断を確認しました。 |
+| 未公開の検証用ビルド 0.7.0-1 → 0.8.1-1 | dpkg で既存設定の保持を指定して更新し、SSH で再接続。UFW とパッケージ外の同期スクリプトを併用し、更新前・更新後・OS 再起動後の各段階でホスト宛て6件と DNAT 転送6件、3段階で計36件を確認しました。0.8.1-1 では署名済みの合成データと短縮したタイマーで定期更新も確認しました。 |
+
+通信試験はゲスト内のネットワーク名前空間から、送信元 IP を直接指定した規則に限り、IPv4 TCP 80・443 番で行いました。26.04.1 での curl と apt による導入、Easy Setup、外部からの接続、実データの取得、Docker、IPv6、UDP は未検証です。
+
+最小構成で使われる文書の除外設定だけを別のルートディレクトリへの `dpkg --unpack` で再現すると、3版とも設定例の別ファイルと man が展開されませんでした。最小構成の OS 自体は未検証です。[公開版 0.6.0-2 の設定例](https://github.com/takeshiue/GeoFilter-Public/blob/v0.6.0-2/tools/geofilter.example.toml)と [main の設定例](https://github.com/takeshiue/GeoFilter-Public/blob/main/tools/geofilter.example.toml)は使用する版に合わせて参照してください。
+
 ## 最初は監査モードで確認する
 
 ```sh
