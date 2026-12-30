@@ -8,15 +8,15 @@ GeoFilter applies source-country and IP rules to selected inbound TCP and UDP po
 
 **Red Hat family (packaged for AlmaLinux 8, 9 and 10).** Run this single command. DNF fetches the RPM and installs its dependencies.
 
-> `sudo dnf install https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter-0.6.0-2.noarch.rpm`
+> `sudo dnf install https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.8.1-2/geofilter-0.8.1-2.noarch.rpm`
 
-Run `geofilter --version` to confirm that it prints `GeoFilter v0.6.0`. The `-2` suffix is the package revision.
+Run `geofilter --version` to confirm that it prints `GeoFilter v0.8.1`. The `-2` suffix is the package revision.
 
 **Ubuntu 24.04.** Run this command to fetch and install the DEB:
 
-> `curl -fLO https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.6.0-2/geofilter_0.6.0-2_all.deb && sudo apt install ./geofilter_0.6.0-2_all.deb`
+> `curl -fLO https://github.com/takeshiue/GeoFilter-Public/releases/download/v0.8.1-2/geofilter_0.8.1-2_all.deb && sudo apt install ./geofilter_0.8.1-2_all.deb`
 
-The [release page](https://github.com/takeshiue/GeoFilter-Public/releases/tag/v0.6.0-2) also includes the source RPM and SHA-256 checksums.
+The [release page](https://github.com/takeshiue/GeoFilter-Public/releases/tag/v0.8.1-2) also includes the source RPM and SHA-256 checksums.
 
 ### What we tested on Ubuntu 26.04.1 LTS
 
@@ -24,12 +24,12 @@ The Ubuntu package targets 24.04. Ubuntu 26.04.1 is outside official support. On
 
 | DEB | Checks |
 |---|---|
-| GeoFilter-Public release 0.6.0-2 | We installed the package with dpkg and replaced the defaults with four test rules. After rebooting, we verified rule restoration and six allow/block cases for traffic to the host. |
+| Previous release 0.6.0-2 | We installed the package with dpkg and replaced the defaults with four test rules. After rebooting, we verified rule restoration and six allow/block cases for traffic to the host. |
 | Unreleased test builds 0.7.0-1 → 0.8.1-1 | We explicitly chose to keep the existing configuration during the dpkg upgrade and reconnected over SSH. With UFW and a separate sync script outside the package, we verified six host and six DNAT forwarding cases at each stage (before upgrade, after upgrade and after reboot), for 36 cases in total. On 0.8.1-1 we also tested scheduled updates using signed synthetic data and a shortened timer. |
 
 We tested traffic from network namespaces inside the guests only with explicit source IP rules on IPv4 TCP ports 80 and 443. We did not test installation via curl and apt, Easy Setup, external connections, live data downloads, Docker, IPv6 or UDP on 26.04.1.
 
-When we reproduced only the documentation exclusions used on minimal installations by running `dpkg --unpack` into separate root directories, all three versions omitted the separate example file and man pages. We did not test a minimal OS installation. Choose the example for your version from [release 0.6.0-2](https://github.com/takeshiue/GeoFilter-Public/blob/v0.6.0-2/tools/geofilter.example.toml) or [main](https://github.com/takeshiue/GeoFilter-Public/blob/main/tools/geofilter.example.toml).
+When we reproduced only the documentation exclusions used on minimal installations by running `dpkg --unpack` into separate root directories, all three versions omitted the separate example file and man pages. We did not test a minimal OS installation. See the configuration examples for [v0.8.1-2](https://github.com/takeshiue/GeoFilter-Public/blob/v0.8.1-2/tools/geofilter.example.toml), [release 0.6.0-2](https://github.com/takeshiue/GeoFilter-Public/blob/v0.6.0-2/tools/geofilter.example.toml) or [main](https://github.com/takeshiue/GeoFilter-Public/blob/main/tools/geofilter.example.toml).
 
 ## Start in audit mode
 
@@ -42,9 +42,9 @@ Select the connection path, services and allowed countries. Choose audit mode to
 
 For direct web connections, rules can pass supported AI and search crawler IP ranges before the country check. Behind a CDN, the host sees the CDN's address. Configure visitor-country rules at the CDN. See the [example configuration](tools/geofilter.example.toml) and the [command reference](packaging/geofilter.8).
 
-## Simulate inbound traffic before applying changes (v0.7.0)
+## Simulate inbound traffic before applying changes
 
-The `main` branch includes `--simulate`. The v0.6.0-2 packages linked above do not include it. After building and installing v0.8.1 from source, replace the example address with your management IP.
+The v0.8.1 packages include `--simulate`. Replace the example address with your management IP.
 
 ```sh
 sudo geofilter --simulate --from=192.0.2.10 --port=22
@@ -54,9 +54,7 @@ geofilter --simulate --help
 
 Compare the first matching rule in the active policy and the candidate configuration. Use `--config=/path/to/config.toml` to try another file. Simulation makes no connections, downloads no data and leaves the configuration unchanged. ASN queries require verified local data. “Cannot evaluate” means the outcome is unknown.
 
-## Added in v0.8.0 (source only)
-
-These are not in the published v0.6.0-2 packages. They are available in v0.8.1 built from source.
+## IP list checks and traffic history in v0.8.1
 
 - `geofilter --status --detail` shows fetch results and the added and removed ranges of held update candidates. CDN, AI and search feeds are rejected when they cover all addresses and held when their ranges change by more than 25% of the active coverage.
 - Online DB-IP Country Lite updates verify the published SHA-1 over the decompressed CSV for the selected release. With rules using `JP` or `!JP`, a candidate that changes more than 10% from the applied data is held. You can also choose to distribute only signed updates.

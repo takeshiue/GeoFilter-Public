@@ -2,7 +2,7 @@
 
 Name:           geofilter
 Version:        0.8.1
-Release:        1
+Release:        2
 Summary:        Country and IP filtering for Linux host services
 License:        GPL-3.0-only
 Source0:        %{name}-%{version}.tar.gz
@@ -92,6 +92,9 @@ fi
 %license %{_docdir}/%{name}/LICENSE
 
 %changelog
+* Thu Dec 31 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.8.1-2
+- Rebuild for public distribution on AlmaLinux 8 with the Python 3.12 checks enabled.
+
 * Tue Dec 29 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.8.1-1
 - Recheck the signer of staged country data, keep the CloudFront rollback guard across configuration-only changes
   and keep large daily traffic exports readable.

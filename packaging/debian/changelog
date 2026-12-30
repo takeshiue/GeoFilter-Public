@@ -1,11 +1,11 @@
 geofilter (@VERSION@) noble; urgency=medium
 
   * Simulate inbound rule decisions offline and compare source sets by generation.
-  * Verify external IP lists, keep daily traffic history and add the optional MCP Bridge and traffic monitor.
+  * Verify external IP lists, keep daily traffic history and support the separate MCP Bridge.
   * Recheck the signer of staged country data, keep the CloudFront rollback guard across configuration-only
     changes and keep large daily traffic exports readable.
 
- -- Takeshi Uematsu <takeshi.uematsu@gmail.com>  Tue, 29 Dec 2026 07:00:00 +0900
+ -- Takeshi Uematsu <takeshi.uematsu@gmail.com>  Thu, 31 Dec 2026 05:00:00 +0900
 
 geofilter (0.6.1-3) noble; urgency=medium
 
