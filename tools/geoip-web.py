@@ -39,7 +39,7 @@ import geofilter_history as history
 import geofilter_policy as ordered_policy
 
 TABLE = "geoip_web"
-VERSION = "v0.8.1"
+VERSION = "v0.9.0"
 CONFIG_VERSION = 5
 LEGACY_CONFIG_VERSION = 1
 FAMILIES = {4: ipaddress.IPv4Address, 6: ipaddress.IPv6Address}
@@ -57,18 +57,19 @@ TIMER = "geofilter-update.timer"
 CONFIRM_SECONDS = 60
 
 
-def nft(*arguments, text=None):
+def nft(*arguments, text=None, timeout=None):
     return subprocess.run(
         ["/usr/sbin/nft", *arguments],
         input=text,
         text=True,
         stdout=subprocess.PIPE,
+        timeout=timeout,
         check=True,
     ).stdout
 
 
-def table_exists():
-    tables = json.loads(nft("-j", "list", "tables"))["nftables"]
+def table_exists(**options):
+    tables = json.loads(nft("-j", "list", "tables", **options))["nftables"]
     return any(item.get("table", {}).get("name") == TABLE
                and item["table"]["family"] == "inet" for item in tables)
 
@@ -771,10 +772,11 @@ def effective(snapshot, version, condition):
     return merged([*network, *bypass_ranges(snapshot["policy"], version)])
 
 
-def owned_table(*, ignore_foreign=False):
-    if not table_exists():
+def owned_table(*, ignore_foreign=False, timeout=None):
+    options = {} if timeout is None else {"timeout": timeout}
+    if not table_exists(**options):
         return None
-    objects = json.loads(nft("-j", "-t", "list", "table", "inet", TABLE))["nftables"]
+    objects = json.loads(nft("-j", "-t", "list", "table", "inet", TABLE, **options))["nftables"]
     if not any(obj.get("chain", {}).get("name") == OWNER for obj in objects):
         if ignore_foreign:
             return None
@@ -1711,6 +1713,9 @@ def bridge_control(args):
 
 
 def main():
+    if "--globalping" in sys.argv[1:]:
+        import geofilter_globalping
+        sys.exit(geofilter_globalping.run(VERSION, globalping_sample))
     if "--simulate" in sys.argv[1:]:
         import geofilter_simulate
         args = geofilter_simulate.arguments(CONFIG, STATE, load_settings)
@@ -1722,8 +1727,10 @@ def main():
         return
     from geofilter_ui import tr
     parser = argparse.ArgumentParser(description=__doc__, epilog=tr(
-        "--simulate --from=SOURCE  Show which inbound rule matches a source. See --simulate --help for examples.",
-        "--simulate --from=送信元  どの受信ルールに一致するかを調べます。例は --simulate --help。"))
+        "--simulate --from=SOURCE  Show which inbound rule matches a source. See --simulate --help for examples. "
+        "--globalping  Compare public HTTPS reachability from two countries (interactive, public results).",
+        "--simulate --from=送信元  どの受信ルールに一致するかを調べます。例は --simulate --help。"
+        "--globalping  2か国からの HTTPS 接続を対話形式で確認します（結果は公開）。"))
     parser.add_argument("-v", "--version", action="version", version=f"GeoFilter {VERSION}")
     operations = parser.add_mutually_exclusive_group(required=True)
     operations.add_argument("--status", action="store_true", help="show kernel and saved policy")
@@ -1876,15 +1883,38 @@ def main():
 
 
 @contextmanager
-def shared_state_lock(folder):
+def shared_state_lock(folder, *, wait=True):
     try:
         lock = (folder / "lock").open("r")
     except FileNotFoundError:
         yield
     else:
         with lock:
-            fcntl.flock(lock, fcntl.LOCK_SH)
+            fcntl.flock(lock, fcntl.LOCK_SH if wait else fcntl.LOCK_SH | fcntl.LOCK_NB)
             yield
+
+
+def globalping_sample() -> tuple | None:
+    # Don't delay a provisional rollback while waiting for a network measurement.
+    with shared_state_lock(STATE, wait=False):
+        state = load_state(STATE)
+        pending = state.get("pending")
+        active = pending["snapshot"] if pending else state.get("active")
+        if not active or active["policy"]["config_version"] not in (4, 5):
+            return None
+        objects = owned_table(timeout=1)
+        if not objects:
+            return None
+        handle = next((o["table"].get("handle") for o in objects if "table" in o), None)
+        boot = geofilter_traffic.BOOT_ID.read_text().strip()
+        mode, rows = ordered_policy.live_rows(active, objects)
+        for key, received, denied in rows:
+            if key == "tcp/443" and boot and active.get("generation") and all(
+                    type(n) is int and n >= 0 for n in (handle, received, denied)):
+                identity = (mode, bool(pending), boot, handle, active["generation"],
+                            geofilter_traffic.config_revision(active["policy"]))
+                return identity, received, denied
+    return None
 
 
 @lru_cache(maxsize=2)

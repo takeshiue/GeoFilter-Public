@@ -42,6 +42,18 @@ Select the connection path, services and allowed countries. Choose audit mode to
 
 For direct web connections, rules can pass supported AI and search crawler IP ranges before the country check. Behind a CDN, the host sees the CDN's address. Configure visitor-country rules at the CDN. See the [example configuration](tools/geofilter.example.toml) and the [command reference](packaging/geofilter.8).
 
+## Check connectivity from two countries (v0.9.0 on main)
+
+This feature is available in the source tree. The v0.8.1-2 packages linked above do not include it.
+
+Only check a public site you administer and have permission to publish results for. Prepare `/globalping-health.txt` without authentication, redirects, cookies or sensitive data. Check error responses for disclosures too.
+
+1. Run `geofilter --globalping` in a terminal. No root access is required. Enter the hostname alone, a country where you expect a response, a comparison country (e.g. JP and US), and IP version 4 or 6.
+2. Only entering `YES` starts DNS resolution and a single [Globalping](https://globalping.io/terms) request. One probe per country uses HTTPS HEAD on TCP 443, consuming up to two free tests without an account. Blank input cancels.
+3. Compare the responses and resolved destinations. Even a 403 or 404 means a responder was reached. A failed or missing test cannot prove a drop. A CDN may answer instead of the origin. When run as root, any available TCP 443 deltas include all sources and both IP versions. Audit counts indicate potential drops.
+
+**Settings and results are public**, potentially including headers and certificate details. Globalping and its delivery providers can see your public IP. Processing abroad and indefinite third-party copies are possible. Ctrl+C stops waiting but cannot recall a submitted test or published data. [Privacy policy](https://globalping.io/terms/privacy-policy)
+
 ## Simulate inbound traffic before applying changes
 
 The v0.8.1 packages include `--simulate`. Replace the example address with your management IP.

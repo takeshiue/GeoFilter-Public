@@ -1,8 +1,8 @@
 %global python_executable /usr/bin/python3.12
 
 Name:           geofilter
-Version:        0.8.1
-Release:        2
+Version:        0.9.0
+Release:        1
 Summary:        Country and IP filtering for Linux host services
 License:        GPL-3.0-only
 Source0:        %{name}-%{version}.tar.gz
@@ -92,6 +92,9 @@ fi
 %license %{_docdir}/%{name}/LICENSE
 
 %changelog
+* Fri Jan 01 2027 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.9.0-1
+- Add opt-in HTTPS checks from two countries using Globalping.
+
 * Thu Dec 31 2026 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.8.1-2
 - Rebuild for public distribution on AlmaLinux 8 with the Python 3.12 checks enabled.
 

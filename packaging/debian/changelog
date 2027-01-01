@@ -1,5 +1,11 @@
 geofilter (@VERSION@) noble; urgency=medium
 
+  * Add opt-in HTTPS checks from two countries using Globalping.
+
+ -- Takeshi Uematsu <takeshi.uematsu@gmail.com>  Fri, 01 Jan 2027 19:34:00 +0900
+
+geofilter (0.8.1-2) noble; urgency=medium
+
   * Simulate inbound rule decisions offline and compare source sets by generation.
   * Verify external IP lists, keep daily traffic history and support the separate MCP Bridge.
   * Recheck the signer of staged country data, keep the CloudFront rollback guard across configuration-only

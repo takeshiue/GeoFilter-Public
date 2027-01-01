@@ -5,6 +5,8 @@ geofilter \- filter inbound TCP and UDP by source address
 .B geofilter
 .RB [ --help " | " -v " | " --version " | " --status " | " --apply " | " --update " | " --rollback " | " --live-audit ]
 .br
+.B geofilter --globalping
+.br
 .B geofilter --easy-setup
 .RI [ "--answers " FILE ]
 .br
@@ -81,6 +83,18 @@ action = "save"
 .B --live-audit
 displays received packets and the subset that would be dropped, or actual drops in enforcement mode.
 Counts include packets on established SSH connections. Normal monitoring stores no source addresses.
+.SH EXTERNAL CONNECTIVITY CHECK
+.B geofilter --globalping
+requires a terminal. Enter a public hostname you may test and publish, two country codes
+(baseline and comparison) and IP version. Only YES starts DNS and one Globalping
+measurement of HTTPS HEAD /globalping-health.txt on TCP 443, up to one probe per
+country and two free tests without authentication. Blank input cancels.
+.PP
+Settings and results are public. Review response headers, certificate details and error responses.
+Providers see the public IP of this device. Processing abroad and indefinite copies are possible.
+Stopping cannot recall a submission. Root is optional. Local TCP 443 deltas shown to root cover all
+sources and both IP versions. Audit counts represent potential drops.
+Even HTTP 403 indicates a response. CDN responses, failures and missing probes cannot establish a GeoFilter drop.
 .SH HTTPS via Cloudflare
 For a new origin that terminates TCP 443 on the host and manages SSH separately.
 Traffic forwarded directly to a Docker bridge is outside this example.

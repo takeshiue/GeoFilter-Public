@@ -5,6 +5,8 @@ geofilter \- Linux ホストに届く TCP・UDP の送信元を照合する
 .B geofilter
 .RB [ --help " | " -v " | " --version " | " --status " | " --apply " | " --update " | " --rollback " | " --live-audit ]
 .br
+.B geofilter --globalping
+.br
 .B geofilter --easy-setup
 .RI [ "--answers " FILE ]
 .br
@@ -78,6 +80,25 @@ action = "save"
 .B --live-audit
 で既存ポリシーの受信数と、うち遮断予定（強制時は実遮断）のパケット数を見る。
 通常の観察で送信元 IP は保存しない。既存 SSH セッションのパケットも受信数に含む。
+.SH 外部からの接続確認
+.nf
+.B geofilter --globalping
+測定・公開の権限があるホスト名を対話で入力する。
+応答を期待する国と比較する国の英字2文字コード、IP 版を選ぶ。
+YES と入力後に名前解決し、Globalping に外部確認を依頼する。
+HTTPS HEAD /globalping-health.txt（TCP 443）、各国最大1地点。
+未認証の無料枠を最大2テスト分使う。空入力で中止する。
+.fi
+.PP
+.nf
+条件と結果は公開される。応答ヘッダーや証明書情報に注意する。
+端末の接続元 IP が提供元等に伝わる。国外処理と第三者による
+無期限保存があり得る。送信後の停止で公開は取り消せない。
+一般ユーザーでも利用できる。管理者実行時の TCP 443 集計は
+全送信元・両 IP 版の参考値。監査は遮断予定を示す。
+HTTP 403 も応答元への到達を示す。CDN の応答や測定失敗から
+GeoFilter の遮断は確定できない。
+.fi
 .SH Cloudflare 経由の HTTPS
 ホストが TCP 443 を受け、SSH は別に管理する初回設定例。Docker のブリッジへ直接転送する通信は対象外。
 既存設定は先に退避する。次を \%answers.toml に保存する。SSH の設定には触れず、メール通知は無効になる。
