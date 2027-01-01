@@ -6,6 +6,7 @@ geofilter \- filter inbound TCP and UDP by source address
 .RB [ --help " | " -v " | " --version " | " --status " | " --apply " | " --update " | " --rollback " | " --live-audit ]
 .br
 .B geofilter --globalping
+.RB [ --detail ]
 .br
 .B geofilter --easy-setup
 .RI [ "--answers " FILE ]
@@ -83,18 +84,39 @@ action = "save"
 .B --live-audit
 displays received packets and the subset that would be dropped, or actual drops in enforcement mode.
 Counts include packets on established SSH connections. Normal monitoring stores no source addresses.
-.SH EXTERNAL CONNECTIVITY CHECK
+.SH WORLDWIDE TCP CHECK WITH GLOBALPING
 .B geofilter --globalping
-requires a terminal. Enter a public hostname you may test and publish, two country codes
-(baseline and comparison) and IP version. Only YES starts DNS and one Globalping
-measurement of HTTPS HEAD /globalping-health.txt on TCP 443, up to one probe per
-country and two free tests without authentication. Blank input cancels.
+.RB [ --detail ]
+requires a terminal. Root access is optional.
+Use only a destination you administer. Confirm you have permission to run the check and publish its settings and results.
+Read the notice, enter one public IPv4 or IPv6 address or a hostname,
+and specify a TCP port (1 to 65535, default 443).
 .PP
-Settings and results are public. Review response headers, certificate details and error responses.
-Providers see the public IP of this device. Processing abroad and indefinite copies are possible.
-Stopping cannot recall a submission. Root is optional. Local TCP 443 deltas shown to root cover all
-sources and both IP versions. Audit counts represent potential drops.
-Even HTTP 403 indicates a response. CDN responses, failures and missing probes cannot establish a GeoFilter drop.
+Before confirmation, local DNS resolves any hostname.
+Choose one public IP if several are available. Only that IP is sent as the destination.
+Fetching probes and checking the free quota also disclose your source IP to Globalping before confirmation.
+.PP
+GeoFilter selects up to one online probe per country or territory, with Japan (JP) first if available.
+Each probe runs one TCP ping. Requests cover up to 50 probes each.
+The unauthenticated quota is 250 tests per source IP per hour.
+If the remaining quota cannot cover all probes, no measurements are submitted.
+At [y/N], enter y or yes (case-insensitive) to approve all batches at once.
+Leave the answer blank to cancel.
+.PP
+Settings and results are public. Targeting an origin behind a CDN exposes its IP.
+Data may be stored abroad and third parties may keep copies indefinitely.
+Ctrl+C cannot recall submitted requests or published data.
+.PP
+Results include measurement IDs. Add
+.B --detail
+to see the probes' AS numbers.
+The check covers TCP only and skips TLS and HTTP.
+If a connection fails, the result cannot distinguish a refusal from no response or prove a GeoFilter drop.
+.PP
+Root sees changes in received and dropped packet counts only when dedicated counters
+for the selected TCP port can be compared before and after the check.
+Totals cover all sources and both IP versions and cannot be attributed to individual probes.
+Audit mode shows potential drops.
 .SH HTTPS via Cloudflare
 For a new origin that terminates TCP 443 on the host and manages SSH separately.
 Traffic forwarded directly to a Docker bridge is outside this example.

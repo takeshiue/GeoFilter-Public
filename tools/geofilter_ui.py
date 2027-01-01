@@ -32,6 +32,35 @@ def safe(value):
     return "".join(ch if ch.isprintable() or ch == "\t" else "?" for ch in str(value))
 
 
+def confirm_yes_no(prompt: str, timeout: float | None = None, *, ssh: bool = False) -> bool:
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        try:
+            if deadline is None:
+                answer = input(prompt + " [y/N] ")
+            else:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                if ssh:
+                    prompt = tr(f"Confirm the rules? (1 = y, 2 = n, {int(left)} s remaining)",
+                                f"ルールを確定しますか？（1 = y、2 = n、残り{int(left)}秒）")
+                print(prompt + " [y/N] ", end="", file=sys.stdout if ssh else sys.stderr, flush=True)
+                if not select.select([sys.stdin], [], [], max(0, deadline - time.monotonic()))[0]:
+                    return False
+                answer = sys.stdin.readline()
+                if time.monotonic() >= deadline:
+                    return False
+        except (EOFError, KeyboardInterrupt):
+            return False
+        answer = answer.strip().lower()
+        if answer in ("y", "yes") or (ssh and answer == "1"):
+            return True
+        if answer in ("", "n", "no") or (ssh and answer == "2"):
+            return False
+        print(tr("Enter y or n.", "y または n を入力してください。"), file=sys.stderr)
+
+
 def ssh_connection():
     fields = os.environ.get("SSH_CONNECTION", "").split()
     try:
@@ -49,6 +78,7 @@ def ssh_connection():
 def confirm_ssh(seconds, window_seconds):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return False
+    deadline = time.monotonic() + seconds
     print()
     print(tr("Could you log in to this server over a new SSH connection under the new rules?",
              "新しいルールで、このサーバーにSSHでログインできましたか？"), end="\n\n")
@@ -66,10 +96,7 @@ def confirm_ssh(seconds, window_seconds):
     print()
     print(tr(f"The previous rules are restored automatically unless you confirm within {window_seconds} seconds of provisional application.",
              f"仮適用の開始から{window_seconds}秒以内に確定しなければ、自動的に元のルールに戻ります。"))
-    left = max(0, int(seconds))
-    print(tr(f"Enter 1 or 2 ({left} s remaining): ", f"1 または 2 を入力（残り{left}秒）: "), end="", flush=True)
-    ready = select.select([sys.stdin], [], [], max(0, seconds))[0]
-    return bool(ready and sys.stdin.readline().strip().lower() in ("1", "y"))
+    return confirm_yes_no("", deadline - time.monotonic(), ssh=True)
 
 
 def screen_text(value, columns):
@@ -131,6 +158,8 @@ def live_audit(counters, *, setup=False):
                 screen.addstr(y, 0, screen_text(line, max(0, width - 1)))
             screen.refresh()
             key = screen.getch()
+            if ord("A") <= key <= ord("Z"):
+                key = ord(chr(key).lower())
             if key in (ord("q"), 27) or (setup and key == ord("4")):
                 return "finish"
             if setup and key in (ord("2"), ord("3"), ord("e"), ord("b")):
@@ -220,9 +249,9 @@ class Questions:
             print(f"\n[{number}/4] {title}")
 
     def ask(self, key, prompt, default="", check=str, choices=None, *, show_default=True):
-        numbers = {str(i): key for i, key in enumerate(choices or (), 1)}
+        aliases = {str(i): key for i, key in enumerate(choices or (), 1)}
         options = []
-        for n, k in numbers.items():
+        for n, k in aliases.items():
             marker = tr(" (default)", "（既定）") if k == default else ""
             options.append(f"{n}) {choices[k]}{marker}")
         if self.data is None:
@@ -231,6 +260,11 @@ class Questions:
             if options:
                 prompt += "\n\n  " + "\n  ".join(options)
             hint = f" [{safe(default)}]" if not choices and default != "" and show_default else ""
+            if choices and choices.keys() == {"yes", "no"}:
+                aliases.update(y="yes", n="no")
+                hint = " [Y/n]" if default == "yes" else " [y/N]"
+            elif key == "connection":
+                aliases.update(y="cdn", yes="cdn", n="direct", no="direct")
             prompt += "\n" + tr("Answer", "回答") + hint + ": "
         while True:
             if self.data is not None:
@@ -247,7 +281,9 @@ class Questions:
                 try:
                     print()
                     answer = input(prompt).strip()
-                    value = numbers.get(answer, answer) if answer else str(default)
+                    if choices:
+                        answer = answer.lower()
+                    value = aliases.get(answer, answer) if answer else str(default)
                 except EOFError as exc:
                     raise ValueError(tr("Input ended; setup cancelled.", "入力が終了したため設定を中止しました。")) from exc
             try:

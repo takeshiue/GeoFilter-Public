@@ -1,7 +1,7 @@
 %global python_executable /usr/bin/python3.12
 
 Name:           geofilter
-Version:        0.9.0
+Version:        0.10.0
 Release:        1
 Summary:        Country and IP filtering for Linux host services
 License:        GPL-3.0-only
@@ -92,6 +92,10 @@ fi
 %license %{_docdir}/%{name}/LICENSE
 
 %changelog
+* Fri Jan 01 2027 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.10.0-1
+- Check one public TCP endpoint worldwide with Globalping and confirm once.
+- Accept case-insensitive interactive confirmations and show the default.
+
 * Fri Jan 01 2027 Takeshi Uematsu <takeshi.uematsu@gmail.com> - 0.9.0-1
 - Add opt-in HTTPS checks from two countries using Globalping.
 

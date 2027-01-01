@@ -1,5 +1,5 @@
 """Easy Setup uses the same parser and review flow for terminal and file answers."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import os
 from pathlib import Path
@@ -24,7 +24,9 @@ class SetupTest(unittest.TestCase):
         try:
             import geofilter_ui
             cls.ui = geofilter_ui
-            cls.parse = staticmethod(runpy.run_path(str(tools / "geoip-web.py"))["load_settings"])
+            app = runpy.run_path(str(tools / "geoip-web.py"))
+            cls.parse = staticmethod(app["load_settings"])
+            cls.confirm = staticmethod(app["confirm"])
         finally:
             sys.path.remove(str(tools))
 
@@ -292,6 +294,45 @@ class SetupTest(unittest.TestCase):
         self.assertIn("[4/4] 内容確認と適用", output)
         self.assertIn("評価順", output)
         self.assertEqual(self.path.read_bytes(), expected)
+
+    def test_interactive_choice_aliases_and_defaults(self):
+        answers = [" No ", "jp", " N ", "YeS", "", "y", "nO", "", " SaVe "]
+        with (patch.object(sys.stdin, "isatty", return_value=True),
+              patch("builtins.input", side_effect=answers) as inputs):
+            self.run_setup("", interactive=True)
+        expected = self.path.read_bytes()
+        prompts = [call.args[0] for call in inputs.call_args_list]
+        self.assertIn("[Y/n]", prompts[4])
+        self.assertIn("[y/N]", prompts[7])
+        self.path.unlink()
+        self.run_setup(self.web(countries="JP"))
+        self.assertEqual(self.path.read_bytes(), expected)
+        with self.assertRaisesRegex(ValueError, "action"):
+            self.run_setup(self.web(action="SAVE"))
+
+    def test_confirmation_retries_and_cancels(self):
+        with redirect_stderr(StringIO()):
+            for answer in (" Y ", "YeS", "n", " NO ", "", EOFError(), KeyboardInterrupt()):
+                with (self.subTest(answer=answer), patch("builtins.input", side_effect=["maybe", answer]) as ask):
+                    self.assertEqual(self.ui.confirm_yes_no("Confirm?"), answer in (" Y ", "YeS"))
+                    self.assertEqual(ask.call_args_list[0], ask.call_args_list[1])
+                    self.assertIn("[y/N]", ask.call_args.args[0])
+
+    def test_timed_confirmation_keeps_original_deadline_and_ssh_numbers(self):
+        with (redirect_stdout(TerminalOutput()), redirect_stderr(StringIO()),
+              patch.object(self.ui.select, "select", return_value=([True], [], [])) as ready):
+            for answer in ("1", "2", " Yes ", "nO", ""):
+                with patch.object(sys, "stdin", TerminalOutput(f"bad\n{answer}\n")):
+                    self.assertEqual(self.ui.confirm_ssh(60, 60), answer in ("1", " Yes "))
+            with (patch.object(sys, "stdin", TerminalOutput("bad\nYES\n")),
+                  patch.object(self.ui.time, "monotonic", return_value=0) as clock):
+                def wait_for_input(*args):
+                    clock.return_value += 4
+                    return ([True], [], [])
+                ready.reset_mock()
+                ready.side_effect = wait_for_input
+                self.assertFalse(self.confirm("Apply?", timeout=5))
+            self.assertEqual([call.args[3] for call in ready.call_args_list], [5, 1])
 
     def test_interactive_audit_only_enforces_on_monitor_request(self):
         for decision in ("finish", "enforce"):

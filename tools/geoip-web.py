@@ -13,7 +13,6 @@ import itertools
 import json
 import os
 import re
-import select
 import smtplib
 import subprocess
 import sys
@@ -39,7 +38,7 @@ import geofilter_history as history
 import geofilter_policy as ordered_policy
 
 TABLE = "geoip_web"
-VERSION = "v0.9.0"
+VERSION = "v0.10.0"
 CONFIG_VERSION = 5
 LEGACY_CONFIG_VERSION = 1
 FAMILIES = {4: ipaddress.IPv4Address, 6: ipaddress.IPv6Address}
@@ -1105,10 +1104,8 @@ def management_warning(policy):
 def confirm(prompt, timeout=None):
     if not sys.stdin.isatty():
         raise ValueError("confirmation requires a terminal; use --apply --commit for unattended use")
-    print(prompt, end=" ", file=sys.stderr, flush=True)
-    if timeout is not None and not select.select([sys.stdin], [], [], max(0, timeout))[0]:
-        return False
-    return sys.stdin.readline().strip().lower() == "y"
+    from geofilter_ui import confirm_yes_no
+    return confirm_yes_no(prompt, timeout)
 
 
 def apply_candidate(args, state, snapshot, provisional, changes, *, bridge_confirmation=None):
@@ -1670,7 +1667,9 @@ def dispatch(args, state):
         diagnose_priority()
         risky = not args.commit and (getattr(args, "require_provisional", False) or management_warning(policy))
         if risky and not getattr(args, "easy_setup", False):
-            if not confirm(f"SSH access is uncertain. Apply provisionally within {CONFIRM_SECONDS}s? [y/N]",
+            from geofilter_ui import tr
+            if not confirm(tr(f"SSH access is uncertain. Apply provisionally within {CONFIRM_SECONDS}s?",
+                              f"SSH 接続を維持できるか不明です。仮適用しますか？（回答期限 {CONFIRM_SECONDS} 秒）"),
                            timeout=CONFIRM_SECONDS):
                 raise ValueError("apply cancelled")
         result = apply_candidate(args, state, snapshot, risky, changes if policy["config_version"] == 5 else {})
@@ -1728,9 +1727,9 @@ def main():
     from geofilter_ui import tr
     parser = argparse.ArgumentParser(description=__doc__, epilog=tr(
         "--simulate --from=SOURCE  Show which inbound rule matches a source. See --simulate --help for examples. "
-        "--globalping  Compare public HTTPS reachability from two countries (interactive, public results).",
+        "--globalping [--detail]  Check one TCP port worldwide (interactive, public results).",
         "--simulate --from=送信元  どの受信ルールに一致するかを調べます。例は --simulate --help。"
-        "--globalping  2か国からの HTTPS 接続を対話形式で確認します（結果は公開）。"))
+        "--globalping [--detail]  世界各地から指定ポートへの TCP 接続を確認します（対話専用、結果は公開）。"))
     parser.add_argument("-v", "--version", action="version", version=f"GeoFilter {VERSION}")
     operations = parser.add_mutually_exclusive_group(required=True)
     operations.add_argument("--status", action="store_true", help="show kernel and saved policy")
@@ -1894,13 +1893,18 @@ def shared_state_lock(folder, *, wait=True):
             yield
 
 
-def globalping_sample() -> tuple | None:
+def globalping_sample(port: int = 443) -> tuple | None:
+    if type(port) is not int or not 1 <= port <= 65535:
+        return None
     # Don't delay a provisional rollback while waiting for a network measurement.
     with shared_state_lock(STATE, wait=False):
         state = load_state(STATE)
         pending = state.get("pending")
         active = pending["snapshot"] if pending else state.get("active")
         if not active or active["policy"]["config_version"] not in (4, 5):
+            return None
+        # An ALL counter also includes other destinations, so it cannot measure this port.
+        if port not in active["policy"]["ports"].get("tcp", []):
             return None
         objects = owned_table(timeout=1)
         if not objects:
@@ -1909,10 +1913,10 @@ def globalping_sample() -> tuple | None:
         boot = geofilter_traffic.BOOT_ID.read_text().strip()
         mode, rows = ordered_policy.live_rows(active, objects)
         for key, received, denied in rows:
-            if key == "tcp/443" and boot and active.get("generation") and all(
-                    type(n) is int and n >= 0 for n in (handle, received, denied)):
+            if key == f"tcp/{port}" and boot and active.get("generation") and all(
+                    type(n) is int and 0 <= n <= geofilter_traffic.COUNTER_MAX for n in (handle, received, denied)):
                 identity = (mode, bool(pending), boot, handle, active["generation"],
-                            geofilter_traffic.config_revision(active["policy"]))
+                            geofilter_traffic.config_revision(active["policy"]), key)
                 return identity, received, denied
     return None
 

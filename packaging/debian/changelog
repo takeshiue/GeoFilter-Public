@@ -1,5 +1,12 @@
 geofilter (@VERSION@) noble; urgency=medium
 
+  * Check one public TCP endpoint worldwide with Globalping and confirm once.
+  * Accept case-insensitive interactive confirmations and show the default.
+
+ -- Takeshi Uematsu <takeshi.uematsu@gmail.com>  Fri, 01 Jan 2027 22:59:00 +0900
+
+geofilter (0.9.0-1) noble; urgency=medium
+
   * Add opt-in HTTPS checks from two countries using Globalping.
 
  -- Takeshi Uematsu <takeshi.uematsu@gmail.com>  Fri, 01 Jan 2027 19:34:00 +0900

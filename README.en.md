@@ -42,17 +42,20 @@ Select the connection path, services and allowed countries. Choose audit mode to
 
 For direct web connections, rules can pass supported AI and search crawler IP ranges before the country check. Behind a CDN, the host sees the CDN's address. Configure visitor-country rules at the CDN. See the [example configuration](tools/geofilter.example.toml) and the [command reference](packaging/geofilter.8).
 
-## Check connectivity from two countries (v0.9.0 on main)
+## Worldwide TCP checks with Globalping (v0.10.0 on main)
 
 This feature is available in the source tree. The v0.8.1-2 packages linked above do not include it.
 
-Only check a public site you administer and have permission to publish results for. Prepare `/globalping-health.txt` without authentication, redirects, cookies or sensitive data. Check error responses for disclosures too.
+Use this only for a destination you administer. Confirm you have permission to run the check and publish its settings and results. **Measurement settings and results are public.** Specifying an origin server behind a CDN exposes its IP address. Data may be stored abroad and third parties may keep copies indefinitely. Ctrl+C stops the check but cannot recall submitted requests or published data. [Globalping terms](https://globalping.io/terms) · [Privacy policy](https://globalping.io/terms/privacy-policy)
 
-1. Run `geofilter --globalping` in a terminal. No root access is required. Enter the hostname alone, a country where you expect a response, a comparison country (e.g. JP and US), and IP version 4 or 6.
-2. Only entering `YES` starts DNS resolution and a single [Globalping](https://globalping.io/terms) request. One probe per country uses HTTPS HEAD on TCP 443, consuming up to two free tests without an account. Blank input cancels.
-3. Compare the responses and resolved destinations. Even a 403 or 404 means a responder was reached. A failed or missing test cannot prove a drop. A CDN may answer instead of the origin. When run as root, any available TCP 443 deltas include all sources and both IP versions. Audit counts indicate potential drops.
+1. Run `geofilter --globalping` in a terminal. Root access is optional. Read the notice, enter one public IPv4 or IPv6 address or a hostname, and specify a TCP port (1–65535, default 443).
+2. **Network activity starts before you confirm the measurement.** Your local DNS resolver looks up any hostname you enter. Choose one address if there are several. GeoFilter sends only the selected public IP as the destination. Globalping sees your source IP when GeoFilter fetches the list of probes and checks the free quota.
+3. GeoFilter selects up to one online probe per country or territory, listing Japan (JP) first when available. Each probe runs one TCP ping. GeoFilter submits batches of up to 50 probes. The unauthenticated allowance is 250 tests per source IP per hour. If the remaining quota cannot cover all probes, GeoFilter submits no measurements.
+4. Review the destination and scope. At `[y/N]`, enter `y` or `yes` (case-insensitive) to approve all batches at once. Leave the answer blank to cancel.
 
-**Settings and results are public**, potentially including headers and certificate details. Globalping and its delivery providers can see your public IP. Processing abroad and indefinite third-party copies are possible. Ctrl+C stops waiting but cannot recall a submitted test or published data. [Privacy policy](https://globalping.io/terms/privacy-policy)
+Results include measurement IDs. Run `geofilter --globalping --detail` to also see the probes' AS numbers. The check covers TCP connectivity only. It skips TLS and HTTP. If a connection fails, the result cannot distinguish a refusal from no response or establish that GeoFilter dropped the traffic.
+
+When run as root, GeoFilter shows changes in received and dropped packet counts only if it can compare dedicated counters for that TCP port before and after the check. These totals cover all sources and both IP versions. They cannot be attributed to individual probes. Audit mode shows potential drops.
 
 ## Simulate inbound traffic before applying changes
 
